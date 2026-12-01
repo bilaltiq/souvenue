@@ -1360,4 +1360,4 @@ class Handler(BaseHTTPRequestHandler):
     return self.reply(404,{'error':'Not found'})
   except (ValueError,TypeError):return self.reply(400,{'error':'Invalid request.'})
 if __name__=='__main__':
- initialize();port=int(os.environ.get('PORT',4173));print(f'Souvenue is ready at http://127.0.0.1:{port}',flush=True);ThreadingHTTPServer(('127.0.0.1',port),Handler).serve_forever()
+ initialize();port=int(os.environ.get('PORT',4173));print(f'Souvenue is ready at http://127.0.0.1:{port}',flush=True);ThreadingHTTPServer((os.environ.get('HOST','127.0.0.1'),port),Handler).serve_forever()
