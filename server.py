@@ -62,18 +62,90 @@ def _strip_webp(raw):
   i=end
  body=b'WEBP'+b''.join(chunks)
  return b'RIFF'+len(body).to_bytes(4,'little')+body
+def image_mime(raw):
+ if raw[:2]==b'\xff\xd8':return 'image/jpeg'
+ if raw[:8]==b'\x89PNG\r\n\x1a\n':return 'image/png'
+ if raw[:4]==b'RIFF' and raw[8:12]==b'WEBP':return 'image/webp'
+ return None
+def strip_image_bytes(raw):
+ """Photo bytes without EXIF/XMP/text metadata; unchanged if the format is unknown or damaged."""
+ strip={'image/jpeg':_strip_jpeg,'image/png':_strip_png,'image/webp':_strip_webp}.get(image_mime(raw))
+ if not strip:return raw
+ try:return strip(raw)
+ except Exception:return raw
 def strip_photo_metadata(photo):
  if not isinstance(photo,str) or not photo.startswith('data:image/') or ',' not in photo:return photo
  head,b64=photo.split(',',1)
  try:raw=base64.b64decode(b64,validate=True)
  except Exception:return photo
- try:
-  if raw[:2]==b'\xff\xd8':clean=_strip_jpeg(raw)
-  elif raw[:8]==b'\x89PNG\r\n\x1a\n':clean=_strip_png(raw)
-  elif raw[:4]==b'RIFF' and raw[8:12]==b'WEBP':clean=_strip_webp(raw)
-  else:return photo
- except Exception:return photo
+ clean=strip_image_bytes(raw)
  return photo if clean==raw else head+','+base64.b64encode(clean).decode()
+
+# ---- Media storage (photos now, video later) -------------------------------
+# Uploaded files live in Cloudflare R2 when the four R2_* variables are set
+# (Vercel), or in ./uploads when running locally without them. The browser
+# sends each file straight to storage with a short-lived signed link, so files
+# never pass through Vercel's ~4.5 MB request limit. Posts store "media:<id>".
+# Hosted without R2 configured, the app keeps the older inline photo upload.
+R2_ENV=('R2_ACCOUNT_ID','R2_ACCESS_KEY_ID','R2_SECRET_ACCESS_KEY','R2_BUCKET')
+UPLOADS=Path(os.environ.get('SOUVENUE_UPLOADS',str(Path(__file__).parent/'uploads')))
+MEDIA_TYPES={'image/jpeg':'jpg','image/png':'png','image/webp':'webp'}
+MAX_MEDIA_PHOTO_BYTES=15_000_000
+MEDIA_UPLOADS_PER_HOUR=300
+DATA_PHOTO_PREFIXES=('data:image/jpeg;base64,','data:image/png;base64,','data:image/webp;base64,')
+def r2_configured():return all(os.environ.get(k,'').strip() for k in R2_ENV)
+def media_store():return 'r2' if r2_configured() else (None if hosted() else 'local')
+def r2_presign(method,key,expires=900,query=None):
+ """A signed (AWS SigV4, query-string) R2 URL for one object; standard library only."""
+ account,key_id,secret,bucket=(os.environ[k].strip() for k in R2_ENV)
+ return sigv4_presign(method,f'{account}.r2.cloudflarestorage.com','/'+bucket+'/'+quote(key,safe='/-_.~'),key_id,secret,'auto',expires,time.strftime('%Y%m%dT%H%M%SZ',time.gmtime()),query)
+def sigv4_presign(method,host,path,key_id,secret,region,expires,amz,query=None):
+ scope=f'{amz[:8]}/{region}/s3/aws4_request'
+ enc=lambda value:quote(str(value),safe='-_.~')
+ params={'X-Amz-Algorithm':'AWS4-HMAC-SHA256','X-Amz-Credential':f'{key_id}/{scope}','X-Amz-Date':amz,'X-Amz-Expires':str(expires),'X-Amz-SignedHeaders':'host',**(query or {})}
+ qs='&'.join(f'{enc(k)}={enc(v)}' for k,v in sorted(params.items()))
+ canonical='\n'.join([method,path,qs,f'host:{host}\n','host','UNSIGNED-PAYLOAD'])
+ to_sign='\n'.join(['AWS4-HMAC-SHA256',amz,scope,hashlib.sha256(canonical.encode()).hexdigest()])
+ k=('AWS4'+secret).encode()
+ for part in (amz[:8],region,'s3','aws4_request'):k=hmac.new(k,part.encode(),hashlib.sha256).digest()
+ return f'https://{host}{path}?{qs}&X-Amz-Signature='+hmac.new(k,to_sign.encode(),hashlib.sha256).hexdigest()
+def r2_call(method,key,body=None,headers=None):
+ req=urllib.request.Request(r2_presign(method,key,300),data=body,method=method,headers=headers or {})
+ try:
+  with urllib.request.urlopen(req,timeout=30) as resp:return resp.status,resp.read()
+ except urllib.error.HTTPError as error:return error.code,error.read()
+def local_media_path(key):
+ path=(UPLOADS/key).resolve()
+ if UPLOADS.resolve() not in path.parents:raise ValueError('Bad media key.')
+ return path
+def media_read(store,key):
+ if store=='r2':
+  status,body=r2_call('GET',key)
+  return body if status==200 else None
+ path=local_media_path(key)
+ return path.read_bytes() if path.exists() else None
+def media_write(store,key,raw,mime):
+ if store=='r2':
+  status,_=r2_call('PUT',key,raw,{'Content-Type':mime})
+  if status!=200:raise RuntimeError(f'R2 upload failed ({status}).')
+  return
+ path=local_media_path(key);path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(raw)
+def media_delete(store,key):
+ try:
+  if store=='r2':r2_call('DELETE',key)
+  else:local_media_path(key).unlink(missing_ok=True)
+ except Exception:pass
+def media_ref_id(image):
+ return image[6:] if isinstance(image,str) and re.fullmatch(r'media:[0-9a-f]{32}',image) else None
+def photo_ok(c,u,image):
+ """An inline JPEG/PNG/WebP data URL, or a finished photo upload that belongs to this user."""
+ if isinstance(image,str) and image.startswith(DATA_PHOTO_PREFIXES):return True
+ mid=media_ref_id(image)
+ return bool(mid and u and c.execute("SELECT 1 FROM media WHERE id=? AND owner=? AND status IN ('ready','attached') AND mime LIKE 'image/%'",(mid,u['id'])).fetchone())
+def attach_media(c,images):
+ for image in images:
+  mid=media_ref_id(image)
+  if mid:c.execute("UPDATE media SET status='attached' WHERE id=?",(mid,))
 GENERAL_TOPICS={'lounge','meetups','merch','bst','box-office','questions','outfits','views','stories','travel','city-crowds'}
 POST_TAGS=('Merch','BST','Box Office','Questions','Outfits','Views','Stories')
 ROOT=Path(__file__).parent
@@ -185,6 +257,8 @@ def initialize():
   c.execute("UPDATE feed_posts SET category='general' WHERE category='merch'")  # Merch stand category removed
   if 'featured' not in [r[1] for r in c.execute('PRAGMA table_info(feed_posts)')]:c.execute("ALTER TABLE feed_posts ADD COLUMN featured INTEGER NOT NULL DEFAULT 0")
   c.execute('CREATE TABLE IF NOT EXISTS artist_profiles(slug TEXT PRIMARY KEY,data TEXT,fetched REAL)')
+  # Uploaded files: status pending (link handed out) -> ready (checked) -> attached (used in a post).
+  c.execute("CREATE TABLE IF NOT EXISTS media(id TEXT PRIMARY KEY,owner TEXT,store TEXT,key TEXT,mime TEXT,bytes INTEGER NOT NULL DEFAULT 0,status TEXT NOT NULL DEFAULT 'pending',created REAL)")
   strip_stored_photo_metadata(c)
   remove_requested_accounts(c)
   c.executescript("""CREATE TABLE IF NOT EXISTS friendships(low TEXT,high TEXT,sender TEXT,status TEXT,created REAL,PRIMARY KEY(low,high));
@@ -620,7 +694,7 @@ def feed_records(c,where='',args=(),viewer=''):
  FROM feed_posts JOIN users ON users.id=feed_posts.user LEFT JOIN events ON events.id=feed_posts.event_id LEFT JOIN concert_logs AS logs ON logs.photo_post=feed_posts.id AND logs.user=feed_posts.user """+where+' ORDER BY feed_posts.created DESC,feed_posts.id DESC LIMIT 50',(*args,viewer,viewer,viewer,*hide_args))
  for post in records:
   post['photos']=[post['photo'],*json.loads(post.pop('extra_photos'))]
-  if hosted():
+  if hosted() or any(media_ref_id(x) for x in post['photos']):
    post['photos']=['/api/media/feed/'+post['id']+'/'+str(i) for i in range(len(post['photos']))]
    post['photo']=post['photos'][0]
  return records
@@ -671,6 +745,29 @@ class Handler(BaseHTTPRequestHandler):
  def user(self,c):
   token=next((v.strip()[8:] for v in self.headers.get('Cookie','').split(';') if v.strip().startswith('session=')), '')
   r=c.execute('SELECT users.id,users.name,users.username,users.visibility,users.leaderboard_opt_in,users.is_admin FROM sessions JOIN users ON users.id=sessions.user WHERE token=? AND expires>? AND users.banned=0',(token,time.time())).fetchone();return dict(r) if r else None
+ def local_upload(self):
+  """Local stand-in for R2's signed upload link: the raw file bytes, saved under ./uploads."""
+  size=int(self.headers.get('Content-Length',0))
+  if size>MAX_MEDIA_PHOTO_BYTES:return self.reply(413,{'error':f'Choose a photo under {MAX_MEDIA_PHOTO_BYTES//1_000_000} MB.'})
+  with db() as c:
+   u=self.user(c)
+   row=c.execute("SELECT * FROM media WHERE id=? AND owner=? AND status='pending' AND store='local'",(urlparse(self.path).path.split('/')[3],u['id'] if u else '')).fetchone()
+   if not row:return self.reply(404,{'error':'That upload was not found. Try again.'})
+   media_write('local',row['key'],self.rfile.read(size),row['mime'])
+  return self.reply(200,{'ok':True})
+ def media_reply(self,c,mid):
+  row=c.execute("SELECT store,key,mime FROM media WHERE id=? AND status IN ('ready','attached')",(mid,)).fetchone()
+  if not row:return self.reply(404,{'error':'Photo unavailable.'})
+  if row['store']=='r2':
+   if not r2_configured():return self.reply(404,{'error':'Photo unavailable.'})
+   # Permission was checked by the caller; hand the browser a link that works for an hour.
+   # The redirect itself may be reused for 50 minutes, never by shared caches.
+   url=r2_presign('GET',row['key'],3600,{'response-content-type':row['mime'],'response-cache-control':PHOTO_CACHE})
+   self.send_response(302);self.send_header('Location',url);self.send_header('Cache-Control','private, max-age=3000');self.send_header('Content-Length','0');self.end_headers();return
+  try:content=media_read('local',row['key'])
+  except ValueError:content=None
+  if not content:return self.reply(404,{'error':'Photo unavailable.'})
+  self.send_response(200);self.send_header('Content-Type',row['mime']);self.send_header('Cache-Control',PHOTO_CACHE);self.send_header('X-Content-Type-Options','nosniff');self.send_header('Content-Length',str(len(content)));self.end_headers();self.wfile.write(content)
  def do_GET(self):
   p=urlparse(self.path).path
   if hosted() and p=='/studio':return self.reply(404,{'error':'Not found'})
@@ -689,13 +786,14 @@ class Handler(BaseHTTPRequestHandler):
       record=c.execute('SELECT * FROM posts WHERE id=?',(parts[4],)).fetchone()
       if record and (u and u.get('is_admin') or (not record['hidden'] and self.allowed(c,u,record['scope']))):photo=record['photo']
      if not photo:return self.reply(404,{'error':'Photo unavailable.'})
+     if media_ref_id(photo):return self.media_reply(c,media_ref_id(photo))
      try:
       mime=photo.split(';',1)[0].removeprefix('data:');content=base64.b64decode(photo.partition(',')[2],validate=True)
      except (ValueError,TypeError):return self.reply(404,{'error':'Photo unavailable.'})
      if mime not in ('image/jpeg','image/png','image/webp'):return self.reply(404,{'error':'Photo unavailable.'})
      self.send_response(200);self.send_header('Content-Type',mime);self.send_header('Cache-Control',PHOTO_CACHE);self.send_header('X-Content-Type-Options','nosniff');self.send_header('Content-Length',str(len(content)));self.end_headers();self.wfile.write(content);return
     if p=='/api/past-events':return self.reply(200,historical_catalog())
-    if p=='/api/state':return self.reply(200,{'demo_checkins_enabled':demo_checkins_enabled(),'hosted':hosted(),'max_photo_bytes':MAX_PHOTO_BYTES,'max_post_photo_bytes':MAX_POST_PHOTO_BYTES,'backdrops':backdrops(),'concert_history':concert_history(c,u['id']) if u else [],'artists_seen_count':logged_artist_count(concert_history(c,u['id'])) if u else 0,'user':u,'today':datetime.now(ZoneInfo('America/New_York')).date().isoformat(),'events':event_records(c),'artists':artist_records(c),'points':c.execute('SELECT COUNT(*) FROM attendance WHERE user=?',(u['id'],)).fetchone()[0]*ATTENDANCE_POINTS if u else 0,'points_per_checkin':ATTENDANCE_POINTS,'attendance':rows(c,'SELECT event,created,method,100 AS points FROM attendance WHERE user=? ORDER BY created DESC',(u['id'],)) if u else []})
+    if p=='/api/state':return self.reply(200,{'demo_checkins_enabled':demo_checkins_enabled(),'hosted':hosted(),'media_uploads':bool(media_store()),'max_photo_bytes':MAX_MEDIA_PHOTO_BYTES if media_store() else MAX_PHOTO_BYTES,'max_post_photo_bytes':10*MAX_MEDIA_PHOTO_BYTES if media_store() else MAX_POST_PHOTO_BYTES,'backdrops':backdrops(),'concert_history':concert_history(c,u['id']) if u else [],'artists_seen_count':logged_artist_count(concert_history(c,u['id'])) if u else 0,'user':u,'today':datetime.now(ZoneInfo('America/New_York')).date().isoformat(),'events':event_records(c),'artists':artist_records(c),'points':c.execute('SELECT COUNT(*) FROM attendance WHERE user=?',(u['id'],)).fetchone()[0]*ATTENDANCE_POINTS if u else 0,'points_per_checkin':ATTENDANCE_POINTS,'attendance':rows(c,'SELECT event,created,method,100 AS points FROM attendance WHERE user=? ORDER BY created DESC',(u['id'],)) if u else []})
     if p=='/api/leaderboards':
      options=parse_qs(urlparse(self.path).query);period=options.get('period',['all'])[0];scope=options.get('scope',['all'])[0]
      if period not in ('all','month') or scope not in ('all','friends'):return self.reply(400,{'error':'Choose a valid leaderboard filter.'})
@@ -822,7 +920,7 @@ class Handler(BaseHTTPRequestHandler):
      posts=rows(c,'''SELECT posts.*,users.name,EXISTS(SELECT 1 FROM attendance WHERE attendance.user=posts.user AND attendance.event=?) AS attended FROM posts JOIN users ON users.id=posts.user WHERE scope=? AND'''+hide+'''ORDER BY created''',(scope.split(':')[-1] if ':' in scope else '',scope,*hide_args))
      for post in posts:
       post['tags']=json.loads(post['tags'])
-      if hosted() and post['photo']:post['photo']='/api/media/post/'+post['id']
+      if post['photo'] and (hosted() or media_ref_id(post['photo'])):post['photo']='/api/media/post/'+post['id']
      return self.reply(200,posts)
    return self.reply(404,{'error':'Not found'})
   if p in ('/souvenue-logo.svg','/souvenue-wordmark-art.svg','/souvenue-logo-header.png'):
@@ -868,6 +966,7 @@ class Handler(BaseHTTPRequestHandler):
    allowed={('https://' if hosted() else 'http://')+self.headers.get('Host','')}
    allowed.update(x.strip().rstrip('/') for x in os.environ.get('ALLOWED_ORIGINS','').split(',') if x.strip())
    if origin and origin not in allowed:return self.reply(403,{'error':'Request origin is not allowed.'})
+   if re.fullmatch(r'/api/uploads/[0-9a-f]{32}/file',urlparse(self.path).path):return self.local_upload()
    request_limit=MAX_FEED_REQUEST_BYTES if urlparse(self.path).path=='/api/feed-post' else MAX_REQUEST_BYTES
    if int(self.headers.get('Content-Length',0))>request_limit:return self.reply(413,{'error':'Use smaller photos within the upload limits shown in the app.'})
    data=json.loads(self.rfile.read(int(self.headers.get('Content-Length',0))) or '{}');p=urlparse(self.path).path
@@ -902,6 +1001,33 @@ class Handler(BaseHTTPRequestHandler):
      try:return self.reply(200,save_photo_choice(slug,data.get('choice') or {}))
      except Exception as error:return self.reply(400,{'error':str(error) if isinstance(error,ValueError) else 'Could not save that photo. Try another.'})
     if not u:return self.reply(401,{'error':'Sign in to continue.'})
+    if p=='/api/uploads':
+     store=media_store();mime=data.get('type');size=data.get('size')
+     if not store:return self.reply(503,{'error':'Photo uploads are not set up yet.'})
+     if mime not in MEDIA_TYPES:return self.reply(400,{'error':'Choose a JPEG, PNG, or WebP photo.'})
+     if isinstance(size,bool) or not isinstance(size,int) or not 0<size<=MAX_MEDIA_PHOTO_BYTES:return self.reply(413,{'error':f'Choose a photo under {MAX_MEDIA_PHOTO_BYTES//1_000_000} MB.'})
+     if c.execute('SELECT COUNT(*) AS n FROM media WHERE owner=? AND created>?',(u['id'],time.time()-3600)).fetchone()['n']>=MEDIA_UPLOADS_PER_HOUR:return self.reply(429,{'error':'That is a lot of uploads. Try again in an hour.'})
+     mid=secrets.token_hex(16);key=f"media/{u['id']}/{mid}.{MEDIA_TYPES[mime]}"
+     c.execute('INSERT INTO media(id,owner,store,key,mime,bytes,status,created) VALUES(?,?,?,?,?,?,?,?)',(mid,u['id'],store,key,mime,0,'pending',time.time()))
+     upload={'url':r2_presign('PUT',key,600),'method':'PUT'} if store=='r2' else {'url':f'/api/uploads/{mid}/file','method':'POST'}
+     return self.reply(200,{'id':mid,'upload':{**upload,'headers':{'Content-Type':mime}}})
+    if re.fullmatch(r'/api/uploads/[0-9a-f]{32}/complete',p):
+     # Check what actually arrived: size, real image type, and no GPS/EXIF metadata.
+     row=c.execute("SELECT * FROM media WHERE id=? AND owner=? AND status='pending'",(p.split('/')[3],u['id'])).fetchone()
+     if not row:return self.reply(404,{'error':'That upload was not found. Try again.'})
+     try:raw=media_read(row['store'],row['key'])
+     except Exception:return self.reply(502,{'error':'Could not reach photo storage. Try again.'})
+     if not raw:return self.reply(400,{'error':'The photo did not finish uploading. Try again.'})
+     mime=image_mime(raw)
+     if len(raw)>MAX_MEDIA_PHOTO_BYTES or mime not in MEDIA_TYPES:
+      media_delete(row['store'],row['key']);c.execute("UPDATE media SET status='rejected' WHERE id=?",(row['id'],))
+      return self.reply(400 if mime not in MEDIA_TYPES else 413,{'error':'That file is not a JPEG, PNG, or WebP photo.' if mime not in MEDIA_TYPES else f'Choose a photo under {MAX_MEDIA_PHOTO_BYTES//1_000_000} MB.'})
+     clean=strip_image_bytes(raw)
+     if clean!=raw:
+      try:media_write(row['store'],row['key'],clean,mime)
+      except Exception:return self.reply(502,{'error':'Could not reach photo storage. Try again.'})
+     c.execute("UPDATE media SET status='ready',mime=?,bytes=? WHERE id=?",(mime,len(clean),row['id']))
+     return self.reply(200,{'id':row['id'],'ref':'media:'+row['id']})
     if p=='/api/concert-log':
      event_id=data.get('event_id','');event=None
      if event_id:
@@ -940,7 +1066,7 @@ class Handler(BaseHTTPRequestHandler):
        low,high=sorted([u['id'],fid])
        if not c.execute("SELECT 1 FROM friendships WHERE low=? AND high=? AND status='accepted'",(low,high)).fetchone():return self.reply(400,{'error':'You can only tag your friends.'})
      photos=data.get('photos') or []
-     if not isinstance(photos,list) or len(photos)>10 or any(not isinstance(image,str) or not image.startswith(('data:image/jpeg;base64,','data:image/png;base64,','data:image/webp;base64,')) for image in photos):return self.reply(400,{'error':'Choose up to 10 JPEG, PNG, or WebP photos.'})
+     if not isinstance(photos,list) or len(photos)>10 or any(not photo_ok(c,u,image) for image in photos):return self.reply(400,{'error':'Choose up to 10 JPEG, PNG, or WebP photos.'})
      if any(photo_too_large(image) for image in photos):return self.reply(413,{'error':'A photo exceeds the deployment upload limit.'})
      if sum(photo_bytes(image) for image in photos)>MAX_POST_PHOTO_BYTES:return self.reply(413,{'error':'The photos exceed the deployment total upload limit.'})
      backdrop=data.get('backdrop')
@@ -953,7 +1079,7 @@ class Handler(BaseHTTPRequestHandler):
      photo_post=log['photo_post'] if log else ''
      existing=c.execute('SELECT extra_photos FROM feed_posts WHERE id=? AND user=?',(photo_post,u['id'])).fetchone() if photo_post else None
      if photos:
-      photos=[strip_photo_metadata(image) for image in photos]
+      photos=[strip_photo_metadata(image) for image in photos];attach_media(c,photos)
       if existing:
        # Adding photos later appends them to the show's existing photo post (10 at most).
        extra=json.loads(existing['extra_photos'] or '[]')
@@ -1059,12 +1185,11 @@ class Handler(BaseHTTPRequestHandler):
     if p=='/api/feed-post':
      body=str(data.get('body','')).strip();photo=str(data.get('photo',''));event=data.get('event_id') or None;category=data.get('category','general')
      photos=data.get('photos',[photo])
-     if not isinstance(photos,list) or not 1<=len(photos)<=10 or any(not isinstance(image,str) or not image.startswith(('data:image/jpeg;base64,','data:image/png;base64,','data:image/webp;base64,')) for image in photos):return self.reply(400,{'error':'Choose 1–10 JPEG, PNG, or WebP photos.'})
+     if not isinstance(photos,list) or not 1<=len(photos)<=10 or any(not photo_ok(c,u,image) for image in photos):return self.reply(400,{'error':'Choose 1–10 JPEG, PNG, or WebP photos.'})
      if any(photo_too_large(image) for image in photos):return self.reply(413,{'error':'A photo exceeds the deployment upload limit.'})
      if sum(photo_bytes(image) for image in photos)>MAX_POST_PHOTO_BYTES:return self.reply(413,{'error':'The photos exceed the deployment total upload limit.'})
      photos=[strip_photo_metadata(image) for image in photos];photo=photos[0]
      if len(body)>2000:return self.reply(400,{'error':'Keep your caption under 2,000 characters.'})
-     if not photo.startswith(('data:image/jpeg;base64,','data:image/png;base64,','data:image/webp;base64,')):return self.reply(400,{'error':'Add a JPEG, PNG, or WebP photo.'})
      if event is not None and not isinstance(event,str):return self.reply(400,{'error':'Choose a valid show.'})
      if event and not c.execute('SELECT 1 FROM events WHERE id=?',(event,)).fetchone():return self.reply(400,{'error':'Choose a show from the event list.'})
      category='general'  # the Merch stand photo category was removed (2026-11-27)
@@ -1073,6 +1198,7 @@ class Handler(BaseHTTPRequestHandler):
      if not valid_backdrop(backdrop):return self.reply(400,{'error':'Choose one of the backgrounds.'})
      limit=posting_limit(c,u['id'],body)
      if limit:return self.reply(429,{'error':limit})
+     attach_media(c,photos)
      c.execute('INSERT INTO feed_posts(id,user,body,photo,event_id,category,created,extra_photos,featured,backdrop) VALUES(?,?,?,?,?,?,?,?,?,?)',(postid,u['id'],body,photo,event,category,time.time(),json.dumps(photos[1:]),featured,backdrop))
      return self.reply(200,{'id':postid})
     if p=='/api/feed-post-feature':
@@ -1086,7 +1212,7 @@ class Handler(BaseHTTPRequestHandler):
      if photo_too_large(photo):return self.reply(413,{'error':'A photo exceeds the deployment upload limit.'})
      if not self.allowed(c,u,scope):return self.reply(403,{'error':'This discussion is locked.'})
      if not body or len(body)>2000:return self.reply(400,{'error':'Write 1–2,000 characters.'})
-     if photo and not photo.startswith(('data:image/jpeg;base64,','data:image/png;base64,','data:image/webp;base64,')):return self.reply(400,{'error':'Use a JPEG, PNG or WebP photo.'})
+     if photo and not photo_ok(c,u,photo):return self.reply(400,{'error':'Use a JPEG, PNG or WebP photo.'})
      category='general'  # the Merch stand photo category was removed (2026-11-27)
      tags=data.get('tags',[])
      if not isinstance(tags,list) or len(tags)>len(POST_TAGS) or any(not isinstance(tag,str) or tag not in POST_TAGS for tag in tags):return self.reply(400,{'error':'Choose tags from the available show topics.'})
@@ -1094,6 +1220,7 @@ class Handler(BaseHTTPRequestHandler):
      tags=list(dict.fromkeys(tags))
      limit=posting_limit(c,u['id'],body)
      if limit:return self.reply(429,{'error':limit})
+     attach_media(c,[photo])
      c.execute('INSERT INTO posts(id,user,scope,body,photo,created,category,tags) VALUES(?,?,?,?,?,?,?,?)',(secrets.token_hex(16),u['id'],scope,body,strip_photo_metadata(photo),time.time(),category,json.dumps(tags)));return self.reply(200,{'ok':True})
     if p=='/api/report':
      kind=data.get('target_type');target=data.get('target_id');reason=data.get('reason');note=str(data.get('note') or '').strip()

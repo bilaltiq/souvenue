@@ -742,4 +742,58 @@ class Flow(unittest.TestCase):
    self.assertEqual(Response('POST','/api/community-message',{'community':cid,'body':'one more'},cookie).status,429)
    with server.db() as c:c.execute('UPDATE users SET created=?',(server.time.time()-2*86400,))
    self.assertEqual(Response('POST','/api/community-message',{'community':cid,'body':'tickets at https://example.com'},cookie).status,200)
+ def test_sigv4_presign_matches_aws_example(self):
+  # AWS's published S3 query-string signing example (GET /test.txt, 2013-05-24, us-east-1).
+  url=server.sigv4_presign('GET','examplebucket.s3.amazonaws.com','/test.txt','AKIAIOSFODNN7EXAMPLE','wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY','us-east-1',86400,'20130524T000000Z')
+  self.assertTrue(url.endswith('X-Amz-Signature=aeeed9bbccd4d02ee5c0109b86d86835f995330da4c265957d157751f604d404'))
+ def test_media_uploads(self):
+  from unittest.mock import patch
+  def raw(method,path,body=b'',cookie=''):
+   h=object.__new__(server.Handler);h.path=path;h.headers={'Content-Length':str(len(body)),'Cookie':cookie,'Content-Type':'image/jpeg'};h.rfile=io.BytesIO(body);h.wfile=io.BytesIO();out={'headers':{}}
+   h.send_response=lambda status:out.update(status=status);h.send_header=lambda k,v:out['headers'].update({k:v});h.end_headers=lambda:None
+   getattr(h,'do_'+method)();out['body']=h.wfile.getvalue();return out
+  exif=b'Exif\x00\x00GPSLatitude=40.7504'
+  jpeg=b'\xff\xd8'+b'\xff\xe1'+(len(exif)+2).to_bytes(2,'big')+exif+b'\xff\xda\x00\x08\x01\x01\x00\x00?\x00PIXELS\xff\xd9'
+  with tempfile.TemporaryDirectory() as tmp,patch.object(server,'r2_configured',return_value=False),patch.object(server,'UPLOADS',Path(tmp)/'uploads'):
+   server.DB=Path(tmp)/'test.sqlite3';server.initialize()
+   cookie=Response('POST','/api/register',{'name':'Uploader','password':'demo-pass-123'}).headers['Set-Cookie'].split(';')[0]
+   other=Response('POST','/api/register',{'name':'Someone else','password':'demo-pass-123'}).headers['Set-Cookie'].split(';')[0]
+   state=Response('GET','/api/state',cookie=cookie).data
+   self.assertTrue(state['media_uploads']);self.assertEqual(state['max_photo_bytes'],server.MAX_MEDIA_PHOTO_BYTES)
+   self.assertEqual(Response('POST','/api/uploads',{'type':'image/jpeg','size':10}).status,401)
+   self.assertEqual(Response('POST','/api/uploads',{'type':'image/gif','size':10},cookie).status,400)
+   self.assertEqual(Response('POST','/api/uploads',{'type':'image/jpeg','size':server.MAX_MEDIA_PHOTO_BYTES+1},cookie).status,413)
+   start=Response('POST','/api/uploads',{'type':'image/jpeg','size':len(jpeg)},cookie).data
+   self.assertEqual(start['upload'],{'url':f"/api/uploads/{start['id']}/file",'method':'POST','headers':{'Content-Type':'image/jpeg'}})
+   self.assertEqual(raw('POST',start['upload']['url'],jpeg,other)['status'],404)   # only the uploader can fill the slot
+   self.assertEqual(raw('POST',start['upload']['url'],jpeg,cookie)['status'],200)
+   self.assertEqual(Response('POST',f"/api/uploads/{start['id']}/complete",{},other).status,404)
+   done=Response('POST',f"/api/uploads/{start['id']}/complete",{},cookie);self.assertEqual(done.status,200);ref=done.data['ref']
+   self.assertEqual(Response('POST',f"/api/uploads/{start['id']}/complete",{},cookie).status,404)   # finished once
+   stored=next((Path(tmp)/'uploads').rglob('*.jpg')).read_bytes()
+   self.assertNotIn(b'GPSLatitude',stored);self.assertTrue(stored.endswith(b'PIXELS\xff\xd9'))
+   # Someone else can't post your upload; you can, and it is served through the permission-checked route.
+   self.assertEqual(Response('POST','/api/feed-post',{'photos':[ref]},other).status,400)
+   self.assertEqual(Response('POST','/api/feed-post',{'photos':['media:'+'0'*32]},cookie).status,400)
+   post=Response('POST','/api/feed-post',{'photos':[ref],'body':'R2 day'},cookie);self.assertEqual(post.status,200)
+   with server.db() as c:self.assertEqual(c.execute('SELECT status FROM media WHERE id=?',(start['id'],)).fetchone()[0],'attached')
+   served=raw('GET',f"/api/media/feed/{post.data['id']}/0",cookie=cookie)
+   self.assertEqual(served['status'],200);self.assertEqual(served['body'],stored);self.assertEqual(served['headers']['Content-Type'],'image/jpeg')
+   with server.db() as c:records=server.feed_records(c,'WHERE feed_posts.id=?',(post.data['id'],),viewer='')
+   self.assertEqual(records[0]['photo'],f"/api/media/feed/{post.data['id']}/0")
+   # A file that isn't a real image is rejected and removed.
+   bad=Response('POST','/api/uploads',{'type':'image/png','size':12},cookie).data
+   raw('POST',bad['upload']['url'],b'<html>hi</html>',cookie)
+   self.assertEqual(Response('POST',f"/api/uploads/{bad['id']}/complete",{},cookie).status,400)
+   self.assertEqual(len(list((Path(tmp)/'uploads').rglob('*.png'))),0)
+   self.assertEqual(Response('POST','/api/feed-post',{'photos':['media:'+bad['id']]},cookie).status,400)
+   # With R2 configured, the browser gets a signed R2 link and photos redirect to signed R2 reads.
+   env={'R2_ACCOUNT_ID':'acct','R2_ACCESS_KEY_ID':'key','R2_SECRET_ACCESS_KEY':'secret','R2_BUCKET':'souvenue-media-preview'}
+   with patch.object(server,'r2_configured',return_value=True),patch.dict(server.os.environ,env):
+    up=Response('POST','/api/uploads',{'type':'image/webp','size':100},cookie).data
+    self.assertEqual(up['upload']['method'],'PUT');self.assertTrue(up['upload']['url'].startswith('https://acct.r2.cloudflarestorage.com/souvenue-media-preview/media/'))
+    with server.db() as c:c.execute("UPDATE media SET status='ready' WHERE id=?",(up['id'],))
+    r2post=Response('POST','/api/feed-post',{'photos':['media:'+up['id']]},cookie).data['id']
+    redirect=raw('GET',f'/api/media/feed/{r2post}/0',cookie=cookie)
+    self.assertEqual(redirect['status'],302);self.assertIn('response-content-type=image%2Fwebp',redirect['headers']['Location']);self.assertIn('private',redirect['headers']['Cache-Control'])
 if __name__=='__main__':unittest.main()

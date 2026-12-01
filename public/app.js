@@ -3,7 +3,12 @@ const PLUS_SVG='<svg class="icon-plus" viewBox="0 0 16 16" aria-hidden="true"><p
 const LOCK_ICON='<svg class="icon-lock" viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="7" width="10" height="7" rx="1.6"/><path d="M5.5 7V5.2a2.5 2.5 0 0 1 5 0V7"/></svg>';
 const app=document.querySelector('#app'),auth=document.querySelector('#auth');let state,tab='show',pending=null,photo='';
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-async function api(path,data){const r=await fetch('/api/'+path,data?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)}:{});const j=await r.json();if(!r.ok)throw Error(j.error||'Something went wrong.');return j}
+// Photo uploads: when the server has storage (state.media_uploads), each cleaned photo goes straight
+// to storage through a short-lived link, and the post carries "media:<id>" instead of the image data.
+const PHOTO_PATHS=new Set(['feed-post','post','concert-log']);
+async function uploadPhoto(dataUrl){const [head,b64]=dataUrl.split(',');const type=head.slice(5).split(';')[0];const bin=atob(b64),bytes=new Uint8Array(bin.length);for(let i=0;i<bin.length;i++)bytes[i]=bin.charCodeAt(i);const blob=new Blob([bytes],{type});const start=await api('uploads',{type,size:blob.size});let sent;try{sent=await fetch(start.upload.url,{method:start.upload.method,headers:start.upload.headers,body:blob})}catch{sent=null}if(!sent?.ok)throw Error('A photo did not upload. Check your connection and try again.');return (await api(`uploads/${start.id}/complete`,{})).ref}
+async function withUploadedPhotos(data){const up=v=>typeof v==='string'&&v.startsWith('data:image/')?uploadPhoto(v):v;const out={...data};if(Array.isArray(out.photos))out.photos=await Promise.all(out.photos.map(up));if(typeof out.photo==='string')out.photo=await up(out.photo);return out}
+async function api(path,data){if(data&&PHOTO_PATHS.has(path)&&state?.media_uploads)data=await withUploadedPhotos(data);const r=await fetch('/api/'+path,data?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)}:{});const j=await r.json();if(!r.ok)throw Error(j.error||'Something went wrong.');return j}
 function toast(s){document.querySelector('#toast').textContent=s;setTimeout(()=>document.querySelector('#toast').textContent='',5000)}
 function signed(fn){if(state.user)return fn();pending=fn;auth.showModal()}
 function eventNow(){return state.events.find(e=>location.pathname==='/event/'+e.id||location.pathname==='/tap/'+e.id)}

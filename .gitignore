@@ -15,3 +15,6 @@ homepage photos/
 
 # Design review screenshots and reports
 .design-review/
+
+# Local photo uploads (hosted uses Cloudflare R2)
+uploads/
