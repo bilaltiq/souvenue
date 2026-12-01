@@ -141,7 +141,8 @@ def photo_ok(c,u,image):
  """An inline JPEG/PNG/WebP data URL, or a finished photo upload that belongs to this user."""
  if isinstance(image,str) and image.startswith(DATA_PHOTO_PREFIXES):return True
  mid=media_ref_id(image)
- return bool(mid and u and c.execute("SELECT 1 FROM media WHERE id=? AND owner=? AND status IN ('ready','attached') AND mime LIKE 'image/%'",(mid,u['id'])).fetchone())
+ # No '%' in SQL here: hosted Postgres (psycopg) reads it as a placeholder and the query fails.
+ return bool(mid and u and c.execute("SELECT 1 FROM media WHERE id=? AND owner=? AND status IN ('ready','attached') AND mime IN ('image/jpeg','image/png','image/webp')",(mid,u['id'])).fetchone())
 def attach_media(c,images):
  for image in images:
   mid=media_ref_id(image)

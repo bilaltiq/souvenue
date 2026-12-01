@@ -742,6 +742,13 @@ class Flow(unittest.TestCase):
    self.assertEqual(Response('POST','/api/community-message',{'community':cid,'body':'one more'},cookie).status,429)
    with server.db() as c:c.execute('UPDATE users SET created=?',(server.time.time()-2*86400,))
    self.assertEqual(Response('POST','/api/community-message',{'community':cid,'body':'tickets at https://example.com'},cookie).status,200)
+ def test_sql_has_no_bare_percent_for_postgres(self):
+  # psycopg treats '%' as a placeholder, so a literal one (e.g. LIKE 'image/%') breaks only on the live site.
+  import ast,database
+  tree=ast.parse(Path(server.__file__).read_text(encoding='utf-8'))
+  queries=[n.value for n in ast.walk(tree) if isinstance(n,ast.Constant) and isinstance(n.value,str) and n.value.lstrip().startswith(('SELECT','INSERT','UPDATE','DELETE','CREATE'))]
+  self.assertGreater(len(queries),100)
+  for query in queries:self.assertNotIn('%',database.postgres_sql(query).replace('%s',''),query)
  def test_sigv4_presign_matches_aws_example(self):
   # AWS's published S3 query-string signing example (GET /test.txt, 2013-05-24, us-east-1).
   url=server.sigv4_presign('GET','examplebucket.s3.amazonaws.com','/test.txt','AKIAIOSFODNN7EXAMPLE','wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY','us-east-1',86400,'20130524T000000Z')
