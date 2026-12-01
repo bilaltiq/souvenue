@@ -24,22 +24,24 @@ async function prepareVideo(file,onProgress=()=>{}){
  if(file.size>RAW_VIDEO_LIMIT)throw Error('That video file is too large. Try a shorter clip.');
  const MB=await import('/vendor/mediabunny.min.mjs');
  const input=new MB.Input({source:new MB.BlobSource(file),formats:MB.ALL_FORMATS}),max=state.max_video_seconds||60;
- let seconds;try{seconds=await input.computeDuration()}catch{throw Error('That video could not be read. Try another.')}
+ let seconds;try{seconds=await input.computeDuration()}catch(err){console.error('Video duration failed',err);throw Error('That video’s format could not be read. Try another clip.')}
  if(seconds>max+.5)throw Error(`Videos can be up to ${max} seconds. Trim this one in your Photos app first.`);
  const output=new MB.Output({format:new MB.Mp4OutputFormat({fastStart:'in-memory'}),target:new MB.BufferTarget()}),even=n=>Math.max(2,Math.round(n/2)*2);
  const conversion=await MB.Conversion.init({input,output,tags:{},showWarnings:false,
   video:async track=>{const w=await track.getDisplayWidth(),h=await track.getDisplayHeight(),k=Math.min(1,1280/Math.max(w,h));return {codec:'avc',width:even(w*k),height:even(h*k),fit:'contain',allowTransformationMetadata:false,forceTranscode:true,quality:new MB.Quality({bitrate:3500000})}},
-  audio:{codec:'aac'}});
+  audio:{codec:'aac'}}).catch(err=>{console.error('Video setup failed',err);throw Error('This browser can’t prepare that video. Try another clip.')});
  const hasSound=!!(await input.getPrimaryAudioTrack()),used=conversion.utilizedTracks;
  if(!conversion.isValid||!used.some(t=>t.isVideoTrack())||(hasSound&&!used.some(t=>t.isAudioTrack())))throw Error('This browser can’t prepare this video with its sound. Try Chrome or an up-to-date Safari.');
  conversion.onProgress=p=>onProgress(Math.round(p*100));
- await conversion.execute();
+ try{await conversion.execute()}catch(err){console.error('Video shrinking failed',err);throw Error('Shrinking the video failed. Try again, or try a shorter clip.')}
  const video=new Blob([output.target.buffer],{type:'video/mp4'});
  if(video.size>(state.max_video_bytes||60000000))throw Error('That video is still too large after shrinking. Try a shorter clip.');
- return {...await videoPoster(video,seconds),video,seconds};
+ let poster;try{poster=await videoPoster(MB,video,seconds)}catch(err){console.error('Video cover failed',err);throw Error('Could not make a cover image for that video. Try again.')}
+ return {...poster,video,seconds};
 }
-// The cover image: a frame about a second in, as a JPEG no wider than 1280px.
-async function videoPoster(blob,seconds){const url=URL.createObjectURL(blob),v=document.createElement('video');const wait=(event,ms=8000)=>new Promise((ok,bad)=>{const t=setTimeout(()=>bad(Error('That video could not be read. Try another.')),ms);v.addEventListener(event,()=>{clearTimeout(t);ok()},{once:true})});try{v.muted=true;v.playsInline=true;v.preload='auto';const loaded=wait('loadeddata');v.src=url;await loaded;const seeked=wait('seeked');v.currentTime=Math.min(1,seconds/2);await seeked;const k=Math.min(1,1280/Math.max(v.videoWidth,v.videoHeight)),c=document.createElement('canvas');c.width=Math.round(v.videoWidth*k);c.height=Math.round(v.videoHeight*k);c.getContext('2d').drawImage(v,0,0,c.width,c.height);const data=c.toDataURL('image/jpeg',.86);return {data,size:Math.round((data.length-data.indexOf(',')-1)*3/4)}}finally{v.removeAttribute('src');URL.revokeObjectURL(url)}}
+// The cover image: a frame about a second in, decoded by Mediabunny (no <video> element, which
+// iPhone Safari won't load off screen), as a JPEG no wider than 1280px.
+async function videoPoster(MB,blob,seconds){const track=await new MB.Input({source:new MB.BlobSource(blob),formats:MB.ALL_FORMATS}).getPrimaryVideoTrack();const w=await track.getDisplayWidth(),h=await track.getDisplayHeight(),k=Math.min(1,1280/Math.max(w,h));const sink=new MB.CanvasSink(track,{width:Math.round(w*k),height:Math.round(h*k),fit:'contain'});const frame=await sink.getCanvas(Math.min(1,seconds/2))||await sink.getCanvas(0);if(!frame)throw Error('No video frame');let c=frame.canvas;if(!c.toDataURL){const copy=document.createElement('canvas');copy.width=c.width;copy.height=c.height;copy.getContext('2d').drawImage(c,0,0);c=copy}const data=c.toDataURL('image/jpeg',.86);return {data,size:Math.round((data.length-data.indexOf(',')-1)*3/4)}}
 async function api(path,data){if(data&&PHOTO_PATHS.has(path)&&state?.media_uploads)data=await withUploadedPhotos(data);const r=await fetch('/api/'+path,data?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)}:{});const j=await r.json();if(!r.ok)throw Error(j.error||'Something went wrong.');return j}
 function toast(s){document.querySelector('#toast').textContent=s;setTimeout(()=>document.querySelector('#toast').textContent='',5000)}
 function signed(fn){if(state.user)return fn();pending=fn;auth.showModal()}
