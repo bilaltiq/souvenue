@@ -12,7 +12,7 @@ async function uploadPhoto(dataUrl){const [head,b64]=dataUrl.split(',');const ty
 async function uploadVideo(item){const poster=await uploadPhoto(item.poster);return uploadBlob(item.video,{poster})}
 async function withUploadedPhotos(data){const up=v=>v?.video instanceof Blob?uploadVideo(v):typeof v==='string'&&v.startsWith('data:image/')?uploadPhoto(v):v;const out={...data};if(Array.isArray(out.photos))out.photos=await Promise.all(out.photos.map(up));if(typeof out.photo==='string')out.photo=await up(out.photo);return out}
 // Videos (up to a minute) are re-encoded on the device before upload: H.264 MP4, long side 1280px,
-// ~3.5 Mbps, original sound kept. The fresh file carries no location data or other tags.
+// at most 30 fps (60 fps phone clips take half the work and look sharper at this bitrate), ~3.5 Mbps, original sound kept. The fresh file carries no location data or other tags.
 const RAW_VIDEO_LIMIT=1000000000;
 const isVideoFile=file=>/^video\/(mp4|quicktime)$/.test(file.type);
 function mediaAccept(){return 'image/jpeg,image/png,image/webp'+(state?.media_uploads?',video/mp4,video/quicktime':'')}
@@ -28,7 +28,7 @@ async function prepareVideo(file,onProgress=()=>{}){
  if(seconds>max+.5)throw Error(`Videos can be up to ${max} seconds. Trim this one in your Photos app first.`);
  const output=new MB.Output({format:new MB.Mp4OutputFormat({fastStart:'in-memory'}),target:new MB.BufferTarget()}),even=n=>Math.max(2,Math.round(n/2)*2);
  const conversion=await MB.Conversion.init({input,output,tags:{},showWarnings:false,
-  video:async track=>{const w=await track.getDisplayWidth(),h=await track.getDisplayHeight(),k=Math.min(1,1280/Math.max(w,h));return {codec:'avc',width:even(w*k),height:even(h*k),fit:'contain',allowTransformationMetadata:false,forceTranscode:true,quality:new MB.Quality({bitrate:3500000})}},
+  video:async track=>{const w=await track.getDisplayWidth(),h=await track.getDisplayHeight(),k=Math.min(1,1280/Math.max(w,h));const fps=await track.computePacketStats(120).then(x=>x.averagePacketRate).catch(()=>0);return {codec:'avc',width:even(w*k),height:even(h*k),fit:'contain',allowTransformationMetadata:false,forceTranscode:true,...(fps>31?{frameRate:30}:{}),quality:new MB.Quality({bitrate:3500000})}},
   audio:{codec:'aac'}}).catch(err=>{console.error('Video setup failed',err);throw Error('This browser can’t prepare that video. Try another clip.')});
  const hasSound=!!(await input.getPrimaryAudioTrack()),used=conversion.utilizedTracks;
  if(!conversion.isValid||!used.some(t=>t.isVideoTrack())||(hasSound&&!used.some(t=>t.isAudioTrack())))throw Error('This browser can’t prepare this video with its sound. Try Chrome or an up-to-date Safari.');
@@ -486,16 +486,21 @@ function bindLogSteps(root,show,validate=()=>true,saved=null){
  input.onchange=async()=>{
   const files=[...input.files];if(!files.length)return;
   if(files.length>10){note.textContent='Choose up to 10 photos.';return}
+  const videos=files.filter(isVideoFile).length;
+  if(videos>(state.max_videos_per_post||2)){note.textContent=`Add up to ${state.max_videos_per_post||2} videos per show.`;return}
+  // A video takes a while to prepare, so the rating, note and friends open right away. Saving waits
+  // until it's ready (the button says so), so the show is never saved without the chosen video.
+  const save=root.querySelector('[data-log-save]'),saveLabel=save.textContent;
   note.textContent='Getting your photos ready…';addBtn.disabled=true;
+  if(videos){save.disabled=true;save.textContent='Preparing video…';if(skipBtn)skipBtn.disabled=true;openDetails()}
   try{
    const cleaned=[];for(const [i,file] of files.entries())cleaned.push(await prepareMedia(file,pct=>note.textContent=`Preparing video${files.length>1?` (${i+1} of ${files.length})`:''}… ${pct}%`));
-   if(cleaned.filter(x=>x.video).length>(state.max_videos_per_post||2)){note.textContent=`Add up to ${state.max_videos_per_post||2} videos per show.`;return}
    const max=state.max_photo_bytes||25000000,total=state.max_post_photo_bytes||100000000;
    if(cleaned.some(x=>x.size>max)){note.textContent=`Each photo needs to be under ${Math.floor(max/1000000)} MB.`;return}
    if(cleaned.reduce((n,x)=>n+x.size,0)>total){note.textContent=`Those photos are over ${(total/1000000).toFixed(1)} MB together. Try fewer.`;return}
    photos=cleaned.map(mediaPayload);preview.innerHTML=cleaned.map((x,i)=>`<img src="${x.data}" alt="${x.video?'Video':'Photo'} ${i+1}">`).join('');preview.hidden=false;backdropWrap.hidden=false;
-   note.textContent=`${plural(photos.length,'photo','photos')} ready to add.`;addBtn.textContent='Change photos';openDetails();
-  }catch(err){note.textContent=err.message}finally{addBtn.disabled=false}
+   const nv=cleaned.filter(x=>x.video).length,np=cleaned.length-nv;note.textContent=`${[np?plural(np,'photo','photos'):'',nv?plural(nv,'video','videos'):''].filter(Boolean).join(' and ')} ready to add.`;addBtn.textContent='Change photos';openDetails();
+  }catch(err){note.textContent=err.message}finally{addBtn.disabled=false;if(videos){save.disabled=false;save.textContent=saveLabel;if(skipBtn)skipBtn.disabled=false}}
  };
  // Friends are only sent once the list has loaded, so a quick save never clears earlier tags.
  return ()=>({rating:rating||null,blurb:root.querySelector('[data-log-blurb]').value.trim(),...(!backdropWrap.hidden&&state.backdrops?.length?{backdrop:pickedBackdrop()}:{}),...(friendsReady?{friends:[...friendList.querySelectorAll('[data-friend-id][aria-pressed="true"]')].map(b=>b.dataset.friendId)}:{}),photos});
