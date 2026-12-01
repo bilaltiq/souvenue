@@ -820,17 +820,19 @@ class Handler(BaseHTTPRequestHandler):
    if size>media_max_bytes(row['mime']):return self.reply(413,{'error':'That file is too large.'})
    media_write('local',row['key'],self.rfile.read(size),row['mime'])
   return self.reply(200,{'ok':True})
- def media_reply(self,c,mid,poster=False):
+ def media_reply(self,c,mid,poster=False,cors=False):
   row=c.execute("SELECT store,key,mime,poster FROM media WHERE id=? AND status IN ('ready','attached')",(mid,)).fetchone()
   if not row:return self.reply(404,{'error':'Photo unavailable.'})
   if poster:
    if not row['poster']:return self.reply(404,{'error':'Photo unavailable.'})
-   return self.media_reply(c,row['poster'])
+   return self.media_reply(c,row['poster'],cors=cors)
   if row['store']=='r2':
    if not r2_configured():return self.reply(404,{'error':'Photo unavailable.'})
    # Permission was checked by the caller; hand the browser a link that works for an hour.
    # The redirect itself may be reused for 50 minutes, never by shared caches.
-   url=r2_presign('GET',row['key'],3600,{'response-content-type':row['mime'],'response-cache-control':PHOTO_CACHE})
+   # ?cors=1 (the WebGL home carousel) gets its own signed link: a copy an ordinary <img> cached
+   # without CORS headers would otherwise be reused and refused, leaving a grey tile.
+   url=r2_presign('GET',row['key'],3600,{'response-content-type':row['mime'],'response-cache-control':PHOTO_CACHE,**({'response-content-disposition':'inline'} if cors else {})})
    self.send_response(302);self.send_header('Location',url);self.send_header('Cache-Control','private, max-age=3000');self.send_header('Content-Length','0');self.end_headers();return
   try:content=media_read('local',row['key'])
   except ValueError:content=None
@@ -854,7 +856,9 @@ class Handler(BaseHTTPRequestHandler):
       record=c.execute('SELECT * FROM posts WHERE id=?',(parts[4],)).fetchone()
       if record and (u and u.get('is_admin') or (not record['hidden'] and self.allowed(c,u,record['scope']))):photo=record['photo']
      if not photo:return self.reply(404,{'error':'Photo unavailable.'})
-     if media_ref_id(photo):return self.media_reply(c,media_ref_id(photo),poster='poster' in parse_qs(urlparse(self.path).query))
+     if media_ref_id(photo):
+      query=parse_qs(urlparse(self.path).query)
+      return self.media_reply(c,media_ref_id(photo),poster='poster' in query,cors='cors' in query)
      try:
       mime=photo.split(';',1)[0].removeprefix('data:');content=base64.b64decode(photo.partition(',')[2],validate=True)
      except (ValueError,TypeError):return self.reply(404,{'error':'Photo unavailable.'})
@@ -940,7 +944,8 @@ class Handler(BaseHTTPRequestHandler):
      return self.reply(200,artist_profile(c,slug,artist['artist']))
     if p=='/api/featured-photos':
      posts=feed_records(c,"WHERE feed_posts.featured=1 AND users.visibility='public'",(),viewer='')[:12]
-     return self.reply(200,[{'id':x['id'],'photo':x['photo'],'name':x['name'],'artist':x.get('artist'),'venue':x.get('venue'),'city':x.get('city')} for x in posts])
+     cors=lambda url:url+('&' if '?' in url else '?')+'cors=1' if url.startswith('/api/media/') else url
+     return self.reply(200,[{'id':x['id'],'photo':cors(x['photo']),'name':x['name'],'artist':x.get('artist'),'venue':x.get('venue'),'city':x.get('city')} for x in posts])
     if p=='/api/admin/reports':
      if not (u and u.get('is_admin')):return self.reply(403,{'error':'Only moderators can open the review queue.'})
      closed=(parse_qs(urlparse(self.path).query).get('status') or ['open'])[0]=='closed'

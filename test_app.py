@@ -803,6 +803,12 @@ class Flow(unittest.TestCase):
     r2post=Response('POST','/api/feed-post',{'photos':['media:'+up['id']]},cookie).data['id']
     redirect=raw('GET',f'/api/media/feed/{r2post}/0',cookie=cookie)
     self.assertEqual(redirect['status'],302);self.assertIn('response-content-type=image%2Fwebp',redirect['headers']['Location']);self.assertIn('private',redirect['headers']['Cache-Control'])
+    # The WebGL home carousel loads with CORS, so it gets a separate signed link (never a copy cached without CORS headers).
+    self.assertNotIn('response-content-disposition',redirect['headers']['Location'])
+    cors=raw('GET',f'/api/media/feed/{r2post}/0?cors=1',cookie=cookie)
+    self.assertEqual(cors['status'],302);self.assertIn('response-content-disposition=inline',cors['headers']['Location'])
+    Response('POST','/api/feed-post-feature',{'id':r2post,'featured':True},cookie)
+    self.assertEqual(Response('GET','/api/featured-photos').data[0]['photo'],f'/api/media/feed/{r2post}/0?cors=1')
  def test_video_uploads(self):
   from unittest.mock import patch
   def raw(method,path,body=b'',cookie=''):
