@@ -2053,3 +2053,6 @@ html body #app .profile-more-toggle[aria-expanded="true"] .icon-caret { transfor
 html body #app .profile-more-menu { position: absolute; top: calc(100% + 6px); left: 0; z-index: 30; display: grid; gap: 2px; min-width: 200px; padding: 6px; border: 0; border-radius: 18px; background: var(--panel); box-shadow: 0 20px 40px -12px rgba(0, 0, 0, .7); }
 html body #app .profile-more-menu[hidden] { display: none; }
 html body #app:not(#_):not(#_):not(#_) .profile-more .profile-more-item { width: 100%; justify-content: flex-start; white-space: nowrap; }
+
+/* Videos in posts: show the whole frame (no crop) so the player controls fit, letterboxed on black. */
+html body #app video.feed-video{object-fit:contain;background:#000}

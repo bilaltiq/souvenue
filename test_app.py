@@ -803,4 +803,44 @@ class Flow(unittest.TestCase):
     r2post=Response('POST','/api/feed-post',{'photos':['media:'+up['id']]},cookie).data['id']
     redirect=raw('GET',f'/api/media/feed/{r2post}/0',cookie=cookie)
     self.assertEqual(redirect['status'],302);self.assertIn('response-content-type=image%2Fwebp',redirect['headers']['Location']);self.assertIn('private',redirect['headers']['Cache-Control'])
+ def test_video_uploads(self):
+  from unittest.mock import patch
+  def raw(method,path,body=b'',cookie=''):
+   h=object.__new__(server.Handler);h.path=path;h.headers={'Content-Length':str(len(body)),'Cookie':cookie};h.rfile=io.BytesIO(body);h.wfile=io.BytesIO();out={'headers':{}}
+   h.send_response=lambda status:out.update(status=status);h.send_header=lambda k,v:out['headers'].update({k:v});h.end_headers=lambda:None
+   getattr(h,'do_'+method)();out['body']=h.wfile.getvalue();return out
+  box=lambda kind,data:(8+len(data)).to_bytes(4,'big')+kind+data
+  def mp4(seconds=30,codec=b'avc1',extra=b'',moov_last=False):
+   mvhd=box(b'mvhd',b'\0\0\0\0'+b'\0'*8+(1000).to_bytes(4,'big')+int(seconds*1000).to_bytes(4,'big')+b'\0'*80)
+   moov=box(b'moov',mvhd+box(b'trak',box(b'stsd',codec+b'\0'*20))+extra)
+   parts=[box(b'ftyp',b'isom\0\0\0\0isomavc1'),box(b'mdat',b'frames'*50)]
+   return b''.join([parts[0],parts[1],moov] if moov_last else [parts[0],moov,parts[1]])
+  jpeg=b'\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00\xff\xda\x00\x08\x01\x01\x00\x00?\x00COVER\xff\xd9'
+  with tempfile.TemporaryDirectory() as tmp,patch.object(server,'r2_configured',return_value=False),patch.object(server,'UPLOADS',Path(tmp)/'uploads'):
+   server.DB=Path(tmp)/'test.sqlite3';server.initialize()
+   cookie=Response('POST','/api/register',{'name':'Filmer','password':'demo-pass-123'}).headers['Set-Cookie'].split(';')[0]
+   def upload(body,mime,done=None):
+    start=Response('POST','/api/uploads',{'type':mime,'size':len(body)},cookie);self.assertEqual(start.status,200,start.data)
+    self.assertEqual(raw('POST',start.data['upload']['url'],body,cookie)['status'],200)
+    return Response('POST',f"/api/uploads/{start.data['id']}/complete",done or {},cookie)
+   self.assertEqual(Response('GET','/api/state',cookie=cookie).data['max_video_seconds'],60)
+   self.assertEqual(Response('POST','/api/uploads',{'type':'video/mp4','size':server.MAX_MEDIA_VIDEO_BYTES+1},cookie).status,413)
+   poster=lambda:upload(jpeg,'image/jpeg').data['ref']
+   self.assertEqual(upload(mp4(),'video/mp4').status,400)   # a video needs its cover image
+   video=upload(mp4(moov_last=True),'video/mp4',{'poster':poster()});self.assertEqual(video.status,200,video.data);self.assertEqual(video.data['seconds'],30)
+   for bad,why in [(mp4(seconds=75),'60 seconds'),(mp4(codec=b'hvc1'),'prepared for the web'),(mp4(extra=box(b'udta',box(b'\xa9xyz',b'+40.75-073.99/'))),'location'),(b'not a video at all','MP4')]:
+    r=upload(bad,'video/mp4',{'poster':poster()});self.assertEqual(r.status,400);self.assertIn(why,r.data['error'])
+   self.assertEqual(len(list((Path(tmp)/'uploads').rglob('*.mp4'))),2)   # rejected videos are deleted (the cover-less one can still be completed)
+   # A post mixes photos and videos (2 videos at most); discussions take photos only.
+   photo=poster();extra=[upload(mp4(),'video/mp4',{'poster':poster()}).data['ref'] for _ in range(2)]
+   self.assertIn('2 videos',Response('POST','/api/feed-post',{'photos':[video.data['ref'],*extra]},cookie).data['error'])
+   post=Response('POST','/api/feed-post',{'photos':[video.data['ref'],photo],'body':'Encore'},cookie);self.assertEqual(post.status,200)
+   with server.db() as c:record=server.feed_records(c,'WHERE feed_posts.id=?',(post.data['id'],),viewer='')[0]
+   base=f"/api/media/feed/{post.data['id']}"
+   self.assertEqual(record['photos'],[base+'/0?poster=1',base+'/1']);self.assertEqual(record['videos'],{'0':base+'/0'});self.assertEqual(record['photo'],base+'/0?poster=1')
+   played=raw('GET',base+'/0',cookie=cookie);self.assertEqual(played['headers']['Content-Type'],'video/mp4');self.assertEqual(played['body'],mp4(moov_last=True))
+   cover=raw('GET',base+'/0?poster=1',cookie=cookie);self.assertEqual(cover['headers']['Content-Type'],'image/jpeg');self.assertTrue(cover['body'].endswith(b'COVER\xff\xd9'))
+   self.assertEqual(raw('GET',base+'/1?poster=1',cookie=cookie)['status'],404)   # photos have no cover
+   with server.db() as c:self.assertEqual({r[0] for r in c.execute("SELECT status FROM media WHERE id=(SELECT poster FROM media WHERE id=?)",(video.data['ref'][6:],))},{'attached'})
+   self.assertEqual(Response('POST','/api/post',{'scope':'city:Boston','body':'hi','photo':extra[0]},cookie).status in (400,403),True)
 if __name__=='__main__':unittest.main()
