@@ -2057,18 +2057,6 @@ html body #app:not(#_):not(#_):not(#_) .profile-more .profile-more-item { width:
 /* Videos in posts: show the whole frame (no crop) so the player controls fit, letterboxed on black. */
 html body #app video.feed-video{object-fit:contain;background:#000}
 
-/* ---- Photo location test (/photo-test, 2026-12-01) ------------------------------------
-   Dev check page: a row per picked photo, thumbnail left, date and location right. */
-html body #app .photo-test { max-width: 760px; }
-html body #app .photo-test-summary { margin: 20px 0 12px; font-size: 18px; font-weight: 700; }
-html body #app .photo-test-summary:empty { display: none; }
-html body #app .photo-test-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 12px; }
-html body #app .photo-test-list li { display: grid; grid-template-columns: 96px 1fr; gap: 16px; align-items: start; padding: 14px; border-radius: 16px; background: var(--panel); }
-html body #app .photo-test-list img { width: 96px; height: 96px; object-fit: cover; border-radius: 10px; background: #1a1e3d; }
-html body #app .photo-test-list p { margin: 0 0 4px; font-size: 14px; }
-html body #app .photo-test-list .photo-test-name { font-size: 16px; font-weight: 700; overflow-wrap: anywhere; }
-html body #app .photo-test-missing { color: var(--pink); }
-
 /* ---- Find shows from photos (/log/photos, 2026-12-01) ----------------------------------
    One soft card per night: cover thumbnail left, date, venue and the pick/fill-in fields right. */
 html body #app .log-photo-link { margin: -4px 0 20px; font-size: 16px; color: var(--muted); }
@@ -2094,3 +2082,5 @@ html body #app .photo-show-place { display: grid; grid-template-columns: 1fr 1fr
   html body #app .photo-shows-list > li > img { width: 100%; height: 160px; }
   html body #app .photo-show-place { grid-template-columns: 1fr; }
 }
+html body #app .photo-shows-list > li > video { width: 112px; height: 112px; object-fit: cover; border-radius: 12px; background: #1a1e3d; pointer-events: none; }
+@media (max-width: 520px) { html body #app .photo-shows-list > li > video { width: 100%; height: 160px; } }
