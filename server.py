@@ -733,6 +733,78 @@ def validate_gps(event,data,now=None):
  if distance+accuracy>GPS_RADIUS_METERS:return 'You need to be closer to the venue to check in. Move within 500 metres and try again.'
  return None
 
+# ---- Past shows from photos --------------------------------------------------------------
+# The browser reads when and where each picked photo was taken and groups them into nights
+# (date + one point). Only those nights come here, are matched, and are not stored.
+PHOTO_VENUE_RADIUS_METERS=500  # Ticketmaster venues (they carry the shows)
+OPEN_VENUE_RADIUS_METERS=300   # Overture venues: denser, so a tighter circle
+CORE_VENUE_TYPES={'music_venue','stadium_arena','football_stadium','baseball_stadium','soccer_stadium','stadium','theatre_venue','performing_arts_venue','amphitheater','concert_hall','auditorium','opera_and_ballet','jazz_and_blues_venue','band_orchestra_symphony'}
+@lru_cache(maxsize=1)
+def read_open_venues(version):
+ data=json.loads((ROOT/'overture-venues.json').read_text(encoding='utf-8'));grid={}
+ for v in data['venues']:grid.setdefault((math.floor(v[3]*100),math.floor(v[4]*100)),[]).append(v)
+ return grid
+def open_venues_near(lat,lng,radius=OPEN_VENUE_RADIUS_METERS):
+ """Overture venues within `radius`, best first (concert venues beat bars at a similar distance)."""
+ path=ROOT/'overture-venues.json'
+ if not path.exists():return []
+ grid=read_open_venues(path.stat().st_mtime_ns);cy,cx=math.floor(lat*100),math.floor(lng*100);found=[]
+ for dy in (-1,0,1):
+  for dx in (-1,0,1):
+   for v in grid.get((cy+dy,cx+dx),[]):
+    d=distance_meters(lat,lng,v[3],v[4])
+    if d<=radius:found.append(((d+25)*(1 if v[5] in CORE_VENUE_TYPES else 1.6)*(1.6-min(1,v[7] if len(v)>7 else .5)),d,v))  # concert venues and surer places first
+ found.sort(key=lambda x:x[0])
+ return [{'venue':v[0],'city':v[1],'region':v[2],'country':'US','distance_m':round(d),'source':'Overture'} for _,d,v in found]
+def place_key(venue,city):
+ return '|'.join(artist_identity(x) for x in (venue,city))
+def photo_show_matches(c,nights,uid=''):
+ today=datetime.now(ZoneInfo('America/New_York')).date().isoformat()
+ venues=list(venue_locations().values())
+ by_place={}
+ for e in event_records(c):
+  day=e.get('start_date') or ''
+  if day and day<=today:by_place.setdefault((place_key(e['venue'],e['city']),day),[]).append({'event_id':e['id'],'artist':e['artist'],'artist_slug':e.get('artist_slug',''),'venue':e['venue'],'city':e['city'],'date':day})
+ for a in historical_catalog().get('artists',{}).values():
+  for e in a.get('events',[]):
+   day=e.get('start_date') or ''
+   if day and day<=today:by_place.setdefault((place_key(e['venue'],e['city']),day),[]).append({'event_id':e['id'],'artist':e['artist'],'artist_slug':e.get('artist_slug',''),'venue':e['venue'],'city':e['city'],'date':day})
+ for log in rows(c,'SELECT artist,venue,city,date FROM concert_logs'):
+  by_place.setdefault((place_key(log['venue'],log['city']),log['date']),[]).append({'event_id':'','artist':log['artist'],'artist_slug':'','venue':log['venue'],'city':log['city'],'date':log['date']})
+ mine={r['identity'] for r in rows(c,'SELECT identity FROM concert_logs WHERE user=?',(uid,))} if uid else set()
+ results=[]
+ for night in nights:
+  day=night['date'];lat,lng=night.get('lat'),night.get('lng');venue=None;nearby=[]
+  if lat is not None and lng is not None:
+   near=sorted(((distance_meters(lat,lng,v['latitude'],v['longitude']),v) for v in venues),key=lambda x:x[0])
+   if near and near[0][0]<=PHOTO_VENUE_RADIUS_METERS:
+    v=near[0][1];venue={'venue':v['venue'],'city':v['city'],'region':v.get('region',''),'country':v.get('country',''),'distance_m':round(near[0][0]),'source':'Ticketmaster'}
+   nearby=open_venues_near(lat,lng)
+   if not venue and nearby:
+    # A venue fans have logged a show at on this date wins; otherwise the closest concert venue.
+    venue=next((n for n in nearby if (place_key(n['venue'],n['city']),day) in by_place),nearby[0])
+  nearby=[n for n in nearby if not venue or place_key(n['venue'],n['city'])!=place_key(venue['venue'],venue['city'])][:4]
+  shows=[];seen=set()
+  for show in (by_place.get((place_key(venue['venue'],venue['city']),day),[]) if venue else []):
+   key=artist_identity(show['artist'])
+   if key in seen:continue
+   seen.add(key);shows.append({**show,'logged':concert_identity(show['artist'],show['venue'],show['city'],day) in mine})
+  results.append({'date':day,'venue':venue,'nearby':nearby,'shows':shows[:6]})
+ return results
+def clean_photo_nights(raw):
+ if not isinstance(raw,list) or not 1<=len(raw)<=100:return None
+ nights=[]
+ for n in raw:
+  if not isinstance(n,dict):return None
+  day=str(n.get('date',''))
+  try:datetime.strptime(day,'%Y-%m-%d')
+  except ValueError:return None
+  lat,lng=n.get('lat'),n.get('lng')
+  if lat is None or lng is None:lat=lng=None
+  elif any(isinstance(x,bool) or not isinstance(x,(int,float)) or not math.isfinite(x) for x in (lat,lng)) or not (-90<=lat<=90 and -180<=lng<=180):return None
+  nights.append({'date':day,'lat':lat,'lng':lng})
+ return nights
+
 def event_records(c):
  result=[]
  for r in rows(c,'SELECT * FROM events'):
@@ -1073,6 +1145,10 @@ class Handler(BaseHTTPRequestHandler):
       choices=photo_choices();choices.pop(slug,None);PHOTO_CHOICES.write_text(json.dumps(choices,indent=1,ensure_ascii=False)+'\n',encoding='utf-8');return self.reply(200,{'ok':True})
      try:return self.reply(200,save_photo_choice(slug,data.get('choice') or {}))
      except Exception as error:return self.reply(400,{'error':str(error) if isinstance(error,ValueError) else 'Could not save that photo. Try another.'})
+    if p=='/api/photo-shows':
+     nights=clean_photo_nights(data.get('nights'))
+     if nights is None:return self.reply(400,{'error':'Choose up to 100 nights of photos with valid dates.'})
+     return self.reply(200,{'nights':photo_show_matches(c,nights,u['id'] if u else '')})
     if not u:return self.reply(401,{'error':'Sign in to continue.'})
     if p=='/api/uploads':
      store=media_store();mime=data.get('type');size=data.get('size')

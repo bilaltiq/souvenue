@@ -2068,3 +2068,29 @@ html body #app .photo-test-list img { width: 96px; height: 96px; object-fit: cov
 html body #app .photo-test-list p { margin: 0 0 4px; font-size: 14px; }
 html body #app .photo-test-list .photo-test-name { font-size: 16px; font-weight: 700; overflow-wrap: anywhere; }
 html body #app .photo-test-missing { color: var(--pink); }
+
+/* ---- Find shows from photos (/log/photos, 2026-12-01) ----------------------------------
+   One soft card per night: cover thumbnail left, date, venue and the pick/fill-in fields right. */
+html body #app .log-photo-link { margin: -4px 0 20px; font-size: 16px; color: var(--muted); }
+html body #app .photo-shows { max-width: 760px; }
+html body #app .photo-shows-status { margin: 20px 0 12px; font-size: 16px; }
+html body #app .photo-shows-status:empty { display: none; }
+html body #app .photo-shows-list { list-style: none; margin: 0 0 20px; padding: 0; display: grid; gap: 12px; }
+html body #app .photo-shows-list > li { display: grid; grid-template-columns: 112px 1fr; gap: 16px; align-items: start; padding: 16px; border-radius: 16px; background: var(--panel); }
+html body #app .photo-shows-list > li.is-added { opacity: .55; }
+html body #app .photo-shows-list > li > img { width: 112px; height: 112px; object-fit: cover; border-radius: 12px; background: #1a1e3d; }
+html body #app .photo-show-body { display: grid; gap: 10px; min-width: 0; }
+html body #app .photo-show-body p { margin: 0; }
+html body #app .photo-show-date { font-family: var(--font-display); font-size: 18px; font-weight: 700; }
+html body #app .photo-show-picks { margin: 0; padding: 0; border: 0; display: grid; gap: 6px; }
+html body #app .photo-show-picks legend { margin-bottom: 4px; font-size: 14px; font-weight: 700; }
+html body #app .photo-show-picks label, html body #app .photo-show-check { display: flex; align-items: center; gap: 8px; font-size: 14px; }
+html body #app .photo-show-check small { color: var(--muted); font-size: 12px; }
+html body #app .photo-show-manual { display: grid; gap: 10px; }
+html body #app .photo-show-manual[hidden] { display: none; }
+html body #app .photo-show-place { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+@media (max-width: 520px) {
+  html body #app .photo-shows-list > li { grid-template-columns: 1fr; }
+  html body #app .photo-shows-list > li > img { width: 100%; height: 160px; }
+  html body #app .photo-show-place { grid-template-columns: 1fr; }
+}

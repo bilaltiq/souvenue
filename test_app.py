@@ -50,6 +50,30 @@ class Flow(unittest.TestCase):
      self.assertFalse(Response('GET','/api/state',cookie=cookie).data['demo_checkins_enabled'])
     with server.db() as c:
      old=c.execute('SELECT method FROM attendance WHERE user=?',(state['user']['id'],)).fetchone()[0];self.assertEqual(old,'gps')
+ def test_photo_show_matching(self):
+  from unittest.mock import patch
+  with tempfile.TemporaryDirectory() as tmp:
+   server.DB=Path(tmp)/'test.sqlite3';server.initialize()
+   locations={'v1':{'venue':'Photo Hall','city':'Brooklyn','region':'NY','country':'US','latitude':40.7215,'longitude':-73.9502}}
+   catalog={'artists':{'past-band':{'events':[{'id':'past-photo-1','artist':'Past Band','artist_slug':'past-band','venue':'Photo Hall','city':'Brooklyn','start_date':'2022-05-03'}]}}}
+   fan=Response('POST','/api/register',{'name':'Photo fan','password':'demo-pass-123'}).headers['Set-Cookie'].split(';')[0]
+   self.assertEqual(Response('POST','/api/concert-log',{'artist':'Fan Logged Act','venue':'Photo Hall','city':'Brooklyn','date':'2023-09-09'},fan).status,200)
+   me=Response('POST','/api/register',{'name':'Photo me','password':'demo-pass-123'}).headers['Set-Cookie'].split(';')[0]
+   def open_near(lat,lng,radius=300):
+    return [{'venue':'Corner Bar','city':'Harlem','region':'NY','country':'US','distance_m':40,'source':'Overture'},{'venue':'Uptown Hall','city':'Harlem','region':'NY','country':'US','distance_m':90,'source':'Overture'}] if lat>40.79 else []
+   with patch.object(server,'venue_locations',return_value=locations),patch.object(server,'historical_catalog',return_value=catalog),patch.object(server,'open_venues_near',side_effect=open_near):
+    self.assertEqual(Response('POST','/api/concert-log',{'artist':'Uptown Act','venue':'Uptown Hall','city':'Harlem','date':'2022-05-03'},fan).status,200)
+    for bad in [None,[],[{'date':'May 3'}],[{'date':'2022-05-03','lat':True,'lng':1}],[{'date':'2022-05-03','lat':95,'lng':0}],[{'date':'2022-05-03'}]*101]:
+     self.assertEqual(Response('POST','/api/photo-shows',{'nights':bad}).status,400)
+    nights=[{'date':'2022-05-03','lat':40.7217,'lng':-73.9500},{'date':'2023-09-09','lat':40.7214,'lng':-73.9505},{'date':'2022-05-03','lat':40.80,'lng':-73.95},{'date':'2021-01-01','lat':None,'lng':None}]
+    r=Response('POST','/api/photo-shows',{'nights':nights},me);self.assertEqual(r.status,200);out=r.data['nights']
+    self.assertEqual(out[0]['venue']['venue'],'Photo Hall');self.assertEqual(out[0]['shows'][0]['event_id'],'past-photo-1');self.assertFalse(out[0]['shows'][0]['logged'])
+    self.assertEqual(out[1]['shows'][0]['artist'],'Fan Logged Act');self.assertEqual(out[1]['shows'][0]['event_id'],'')
+    self.assertEqual(out[2]['venue']['venue'],'Uptown Hall');self.assertEqual(out[2]['shows'][0]['artist'],'Uptown Act');self.assertEqual([v['venue'] for v in out[2]['nearby']],['Corner Bar'])
+    self.assertIsNone(out[3]['venue'])
+    self.assertEqual(Response('POST','/api/concert-log',{'event_id':'past-photo-1'},me).status,200)
+    self.assertTrue(Response('POST','/api/photo-shows',{'nights':nights[:1]},me).data['nights'][0]['shows'][0]['logged'])
+    self.assertEqual(Response('POST','/api/photo-shows',{'nights':nights[:1]}).status,200)
  def test_manual_concert_log(self):
   with tempfile.TemporaryDirectory() as tmp:
    server.DB=Path(tmp)/'test.sqlite3';server.initialize()
