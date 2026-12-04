@@ -74,6 +74,42 @@ class Flow(unittest.TestCase):
     self.assertEqual(Response('POST','/api/concert-log',{'event_id':'past-photo-1'},me).status,200)
     self.assertTrue(Response('POST','/api/photo-shows',{'nights':nights[:1]},me).data['nights'][0]['shows'][0]['logged'])
     self.assertEqual(Response('POST','/api/photo-shows',{'nights':nights[:1]}).status,200)
+ def test_launch_waitlist(self):
+  with tempfile.TemporaryDirectory() as tmp:
+   server.DB=Path(tmp)/'test.sqlite3';server.initialize()
+   page=Response('GET','/launch');self.assertEqual(page.status,200)
+   self.assertIn(b'launch-form',page.data);self.assertNotIn(b'<a ',page.data);self.assertIn(b'id="launch-login"',page.data)   # no links out; the team signs in right here
+   for bad in ['', 'not-an-email', 'a@b', 'two@@at.com', 'space @x.com', 'x'*250+'@x.com']:
+    self.assertEqual(Response('POST','/api/waitlist',{'email':bad}).status,400)
+   self.assertEqual(Response('POST','/api/waitlist',{'email':'  Fan@Example.com '}).status,200)
+   self.assertEqual(Response('POST','/api/waitlist',{'email':'fan@example.com'}).status,200)   # signing up twice is fine
+   self.assertEqual(Response('POST','/api/waitlist',{'email':'bot@example.com','website':'spam.example'}).status,200)
+   with server.db() as c:
+    self.assertEqual([r[0] for r in c.execute('SELECT email FROM waitlist')],['fan@example.com'])
+ def test_launch_gate(self):
+  from unittest.mock import patch
+  with tempfile.TemporaryDirectory() as tmp:
+   server.DB=Path(tmp)/'test.sqlite3';server.initialize()
+   fan=Response('POST','/api/register',{'name':'Fan','username':'fan_one','password':'demo-pass-123'}).headers['Set-Cookie'].split(';')[0]
+   Response('POST','/api/register',{'name':'Admin','username':'admin','password':'demo-pass-123'})
+   with patch.dict(server.os.environ,{'SOUVENUE_GATE':'1'}):
+    for path in ['/','/artists','/event/x','/tap/x','/log']:
+     r=Response('GET',path);self.assertEqual(r.status,302);self.assertEqual(r.headers['Location'],'/launch')
+    self.assertEqual(Response('GET','/launch').status,200)
+    self.assertEqual(Response('GET','/style.css').status,200)
+    self.assertEqual(Response('GET','/api/state').status,403)
+    self.assertEqual(Response('GET','/api/state',cookie=fan).status,403)   # an older session from another account stays out
+    self.assertEqual(Response('POST','/api/register',{'name':'New','username':'new_fan','password':'demo-pass-123'}).status,403)
+    self.assertEqual(Response('POST','/api/concert-log',{'artist':'A','venue':'B','city':'C','date':'2024-01-01'},fan).status,403)
+    self.assertEqual(Response('POST','/api/waitlist',{'email':'fan@example.com'}).status,200)
+    self.assertEqual(Response('POST','/api/login',{'username':'fan_one','password':'demo-pass-123'}).status,403)
+    self.assertEqual(Response('POST','/api/login',{'username':'admin','password':'wrong-pass-123'}).status,401)
+    r=Response('POST','/api/login',{'username':'admin','password':'demo-pass-123'});self.assertEqual(r.status,200)
+    admin=r.headers['Set-Cookie'].split(';')[0]
+    self.assertEqual(Response('GET','/',cookie=admin).status,200)
+    self.assertEqual(Response('GET','/api/state',cookie=admin).status,200)
+   with patch.dict(server.os.environ,{'SOUVENUE_GATE':'0'}):
+    self.assertEqual(Response('GET','/api/state',cookie=fan).status,200)
  def test_manual_concert_log(self):
   with tempfile.TemporaryDirectory() as tmp:
    server.DB=Path(tmp)/'test.sqlite3';server.initialize()

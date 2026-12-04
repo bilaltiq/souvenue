@@ -273,7 +273,20 @@ def remove_requested_accounts(c):
    c.execute('DELETE FROM users WHERE id=?',(uid,))
   c.execute('INSERT INTO maintenance(name) VALUES(?)',(marker,))
 USERNAME_RE=re.compile(r'[a-z0-9._]{3,20}')
+EMAIL_RE=re.compile(r'[^@\s]{1,64}@[^@\s.]+(\.[^@\s.]+)+')
 def clean_username(value):return str(value or '').strip().lstrip('@').lower()
+# ---- Launch gate --------------------------------------------------------------
+# Until launch, everyone but the accounts in GATE_USERNAMES (default: admin) is sent to /launch,
+# the waitlist page from the pitch deck QR code. On by default when hosted, off locally;
+# SOUVENUE_GATE=1 turns it on locally, SOUVENUE_GATE=0 opens the site.
+GATE_OPEN_POSTS=('/api/waitlist','/api/login','/api/logout')
+GATE_STATIC=('.js','.mjs','.css','.png','.svg','.jpg','.jpeg','.webp','.ico','.woff2')
+def gate_on():
+ flag=os.environ.get('SOUVENUE_GATE','').strip()
+ return flag=='1' if flag else hosted()
+def gate_usernames():return {clean_username(x) for x in os.environ.get('GATE_USERNAMES','admin').split(',') if x.strip()}
+def gate_admits(u):return bool(u and clean_username(u.get('username')) in gate_usernames())
+def gate_covers_get(path):return path!='/launch' and (path.startswith('/api/') or Path(path).suffix.lower() not in GATE_STATIC)
 def add_usernames(c):
  """Give every account a unique @username, and let display names repeat."""
  if 'username' not in [r[1] for r in c.execute('PRAGMA table_info(users)')]:c.execute('ALTER TABLE users ADD COLUMN username TEXT')
@@ -356,6 +369,8 @@ def initialize():
   seed_more_communities(c)
   add_moderation(c)
   add_notifications(c)
+  # Launch waitlist: emails left on /launch (the pitch deck QR code). One row per address.
+  c.execute('CREATE TABLE IF NOT EXISTS waitlist(email TEXT PRIMARY KEY,created REAL,source TEXT)')
 
 # ---- Moderation --------------------------------------------------------------
 # Reports and blocks, a hidden flag on everything people write, and admin/banned
@@ -876,6 +891,9 @@ def concert_history(c,uid):
 
 class Handler(BaseHTTPRequestHandler):
  def log_message(self,*args):pass
+ def gate_passed(self):
+  with db() as c:return gate_admits(self.user(c))
+ def gate_reply(self):return self.reply(403,{'error':'Souvenue isn’t open yet.','gated':True})
  def reply(self,status,data):
   b=json.dumps(data).encode();self.send_response(status);self.send_header('Content-Type','application/json');self.send_header('Cache-Control','no-store');self.send_header('Content-Length',str(len(b)));self.end_headers();self.wfile.write(b)
  def user(self,c):
@@ -913,6 +931,11 @@ class Handler(BaseHTTPRequestHandler):
  def do_GET(self):
   p=urlparse(self.path).path
   if hosted() and p=='/studio':return self.reply(404,{'error':'Not found'})
+  if gate_on() and gate_covers_get(p) and not self.gate_passed():
+   if p.startswith('/api/'):return self.gate_reply()
+   self.send_response(302);self.send_header('Location','/launch');self.send_header('Cache-Control','no-store');self.send_header('Content-Length','0');self.end_headers();return
+  if p=='/launch':  # standalone waitlist page: no header or nav, just the email form and a sign-in for the team
+   b=(ROOT/'templates'/'launch.html').read_bytes();self.send_response(200);self.send_header('Content-Type','text/html');self.send_header('Cache-Control','no-cache');self.send_header('Content-Length',str(len(b)));self.end_headers();self.wfile.write(b);return
   if p.startswith('/api/'):
    with db() as c:
     u=self.user(c)
@@ -1111,12 +1134,18 @@ class Handler(BaseHTTPRequestHandler):
    allowed={('https://' if hosted() else 'http://')+self.headers.get('Host','')}
    allowed.update(x.strip().rstrip('/') for x in os.environ.get('ALLOWED_ORIGINS','').split(',') if x.strip())
    if origin and origin not in allowed:return self.reply(403,{'error':'Request origin is not allowed.'})
+   if gate_on() and urlparse(self.path).path not in GATE_OPEN_POSTS and not self.gate_passed():return self.gate_reply()
    if re.fullmatch(r'/api/uploads/[0-9a-f]{32}/file',urlparse(self.path).path):return self.local_upload()
    request_limit=MAX_FEED_REQUEST_BYTES if urlparse(self.path).path=='/api/feed-post' else MAX_REQUEST_BYTES
    if int(self.headers.get('Content-Length',0))>request_limit:return self.reply(413,{'error':'Use smaller photos within the upload limits shown in the app.'})
    data=json.loads(self.rfile.read(int(self.headers.get('Content-Length',0))) or '{}');p=urlparse(self.path).path
    with db() as c:
     u=self.user(c)
+    if p=='/api/waitlist':
+     if str(data.get('website','')).strip():return self.reply(200,{'ok':True})   # hidden field only bots fill in
+     email=str(data.get('email','')).strip().lower()
+     if len(email)>254 or not EMAIL_RE.fullmatch(email):return self.reply(400,{'error':'Enter an email address like name@example.com.'})
+     c.execute('INSERT OR IGNORE INTO waitlist(email,created,source) VALUES(?,?,?)',(email,time.time(),'launch'));return self.reply(200,{'ok':True})
     if p=='/api/register':
      name=str(data.get('name','')).strip();handle=clean_username(data.get('username'));pw=str(data.get('password',''))
      if not 2<=len(name)<=40:return self.reply(400,{'error':'Use a display name of 2–40 characters.'})
@@ -1132,6 +1161,7 @@ class Handler(BaseHTTPRequestHandler):
       r=same[0] if len(same)==1 else None
      if not r or not password_matches(pw,r['password'],r['salt']):return self.reply(401,{'error':'Username or password is incorrect.'})
      if r['banned']:return self.reply(403,{'error':'This account has been suspended for breaking the community guidelines.'})
+     if gate_on() and not gate_admits({'username':r['username']}):return self.reply(403,{'error':'Souvenue isn’t open yet. Leave your email above and we’ll tell you when it launches.'})
      uid=r['id']
     if p in ['/api/register','/api/login']:
      token=secrets.token_urlsafe(32);c.execute('INSERT INTO sessions VALUES(?,?,?)',(token,uid,time.time()+86400*7));c.commit();self.send_response(200);self.send_header('Set-Cookie',f'session={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=604800'+('; Secure' if hosted() else ''));self.send_header('Content-Type','application/json');self.end_headers();self.wfile.write(b'{}');return

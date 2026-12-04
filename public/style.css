@@ -2084,3 +2084,46 @@ html body #app .photo-show-place { display: grid; grid-template-columns: 1fr 1fr
 }
 html body #app .photo-shows-list > li > video { width: 112px; height: 112px; object-fit: cover; border-radius: 12px; background: #1a1e3d; pointer-events: none; }
 @media (max-width: 520px) { html body #app .photo-shows-list > li > video { width: 100%; height: 160px; } }
+
+/* ---- Launch waitlist (/launch, 2026-12-04) ----------------------------------------------
+   Standalone page for the pitch deck QR code (templates/launch.html): no header or links, just
+   the wordmark, a headline under the home hero's confetti floor, and one email field. */
+html body.launch-page { overflow-x: hidden; }
+html body.launch-page main.launch { position: relative; max-width: none; min-height: 100svh; margin: 0; padding: max(32px, env(safe-area-inset-top)) 24px max(32px, env(safe-area-inset-bottom));
+  display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; touch-action: pan-y; }
+html body.launch-page main.launch:focus { outline: none; }
+html body.launch-page .launch > :not(.confetti-floor) { position: relative; z-index: 2; }
+html body.launch-page .launch h1 { z-index: 0; margin: 0 0 24px; font-size: clamp(64px, 14vw, 168px); line-height: .9; letter-spacing: -.035em !important; text-wrap: balance; }
+html body.launch-page .launch-brand { margin: 0 0 clamp(24px, 6vh, 56px); font-family: 'Hanken Grotesk', Arial, sans-serif !important; font-weight: 500; font-size: 28px; letter-spacing: -.02em; }
+html body.launch-page .launch-lead { max-width: 540px; margin: 0 auto 28px; font-size: 18px; line-height: 1.55; color: var(--muted); }
+html body.launch-page #launch-form { width: 100%; max-width: 480px; margin: 0; }
+html body.launch-page .launch-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; margin: 0; }
+html body.launch-page .launch-field { display: flex; gap: 8px; padding: 6px; border-radius: 999px; background: var(--panel); }
+html body.launch-page .launch-field[hidden] { display: none; }
+html body.launch-page #app .launch-field input#launch-email { flex: 1; min-width: 0; margin: 0; font-size: 16px; border-color: transparent !important; background-color: transparent !important; }
+html body.launch-page #app .launch-field input#launch-email:focus-visible { border-color: var(--accent) !important; }
+html body.launch-page .launch-field button { flex: none; min-height: 48px; margin: 0; }
+html body.launch-page .launch-field button:disabled { opacity: .7; cursor: progress; }
+html body.launch-page .launch-trap { position: absolute; left: -9999px; width: 1px; height: 1px; opacity: 0; }
+html body.launch-page .launch-status { min-height: 24px; margin: 12px 0 0; font-size: 14px; color: var(--muted); }
+html body.launch-page .launch-status[data-tone="error"] { color: var(--pink); }
+html body.launch-page .launch-status[data-tone="done"] { margin-top: 0; padding: 16px 20px; border-radius: 20px; background: var(--panel); color: var(--ink); font-size: 16px; }
+html body.launch-page .launch-brand { display: inline-flex; align-items: center; gap: 4px; }
+html body.launch-page .launch-logo { width: 54px; height: auto; }
+html body.launch-page .launch-team { margin-top: clamp(32px, 7vh, 64px); width: 100%; max-width: 360px; }
+html body.launch-page .launch-team button.text-action { font-size: 14px; padding: 12px 16px; }
+html body.launch-page #launch-login { display: grid; gap: 8px; margin: 4px 0 0; }
+html body.launch-page #launch-login[hidden] { display: none; }
+html body.launch-page #app #launch-login input:is(#login-username, #login-password) { margin: 0; font-size: 16px; }
+html body.launch-page .launch-login-error { min-height: 20px; margin: 0; font-size: 14px; color: var(--pink); }
+html body.launch-page .launch-login-error:empty { min-height: 0; }
+/* The "@" in emails matches the site's .at (system font): inputs can't wrap one character in a span,
+   so this face covers only U+0040 and everything else falls through to the text font. */
+@font-face { font-family: 'Souvenue At'; src: local('Helvetica Neue'), local('HelveticaNeue'), local('Arial'), local('ArialMT'), local('Roboto'); unicode-range: U+0040; }
+html body.launch-page #app :is(#launch-email, #login-username, .launch-status),
+html body.launch-page #app #launch-email::placeholder { font-family: 'Souvenue At', var(--font-text) !important; }
+@media (max-width: 480px) {
+  html body.launch-page .launch-field { flex-direction: column; border-radius: 24px; }
+  html body.launch-page #app .launch-field input#launch-email { text-align: center; }
+  html body.launch-page .launch-field button { width: 100%; }
+}

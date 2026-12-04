@@ -13,6 +13,12 @@ from test_app import Response
 
 
 class DeploymentTests(unittest.TestCase):
+    # These cover the hosted site itself; the launch gate (on by default when hosted) has its own test.
+    def setUp(self):
+        gate = patch.dict(os.environ, {'SOUVENUE_GATE': '0'})
+        gate.start()
+        self.addCleanup(gate.stop)
+
     def test_page_navigation_without_public_files_in_function_bundle(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

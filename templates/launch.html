@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#080b18">
+<meta name="color-scheme" content="dark">
+<title>Souvenue · Doors open soon</title>
+<meta name="description" content="Log the shows you’ve been to, post the photos from those nights, and find fans who were there too. Leave your email to hear when Souvenue launches.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400..800&family=Hanken+Grotesk:wght@500&display=swap">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body class="launch-page">
+<!-- Standalone page for the pitch deck QR code: no header or nav. Until launch the server sends every
+     other page here; only the accounts in GATE_USERNAMES (admin) can sign in at the bottom and get past. -->
+<main id="app" class="launch" tabindex="-1">
+ <canvas class="confetti-floor" aria-hidden="true"></canvas>
+ <p class="launch-brand" translate="no">souvenue<img class="launch-logo" src="/souvenue-logo-header.png" alt="" aria-hidden="true" width="52" height="43"></p>
+ <h1>Doors open<br>soon.</h1>
+ <p class="launch-lead">Log the shows you’ve been to, post the photos from those nights, and find fans who were there too. Leave your email and we’ll tell you when Souvenue launches.</p>
+ <form id="launch-form" novalidate>
+  <label class="launch-label" for="launch-email">Email</label>
+  <div class="launch-field">
+   <input id="launch-email" name="email" type="email" required maxlength="254" autocomplete="email" inputmode="email" autocapitalize="none" spellcheck="false" placeholder="you@example.com">
+   <button type="submit">Notify me</button>
+  </div>
+  <input class="launch-trap" name="website" tabindex="-1" autocomplete="off" aria-hidden="true">
+  <p class="launch-status" role="status" aria-live="polite"></p>
+ </form>
+ <div class="launch-team">
+  <button type="button" class="text-action launch-signin" aria-expanded="false" aria-controls="launch-login">Sign in</button>
+  <form id="launch-login" hidden>
+   <label class="launch-label" for="login-username">Username</label>
+   <input id="login-username" name="username" required maxlength="21" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="Username">
+   <label class="launch-label" for="login-password">Password</label>
+   <input id="login-password" name="password" type="password" required autocomplete="current-password" placeholder="Password">
+   <button type="submit" class="secondary">Sign in</button>
+   <p class="launch-login-error" role="alert"></p>
+  </form>
+ </div>
+</main>
+<script type="module">
+const form = document.querySelector('#launch-form');
+const field = form.querySelector('.launch-field');
+const input = form.elements.email;
+const button = form.querySelector('button');
+const status = form.querySelector('.launch-status');
+const say = (text, tone) => { status.textContent = text; status.dataset.tone = tone || ''; };
+
+form.addEventListener('submit', async ev => {
+  ev.preventDefault();
+  const email = input.value.trim();
+  if (!email || !input.checkValidity()) { say('Enter an email address like name@example.com.', 'error'); input.focus(); return; }
+  button.disabled = true; button.textContent = 'Sending…'; say('');
+  try {
+    const res = await fetch('/api/waitlist', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email, website: form.elements.website.value }) });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'That didn’t go through. Try again in a moment.');
+    field.hidden = true;
+    say('You’re on the list. We’ll email ' + email + ' when doors open.', 'done');
+  } catch (err) {
+    say(err instanceof TypeError ? 'Check your connection and try again.' : err.message, 'error');
+  } finally {
+    button.disabled = false; button.textContent = 'Notify me';
+  }
+});
+
+// Sign-in for the team: only the accounts the server lets past the launch gate get into the site.
+const login = document.querySelector('#launch-login');
+const loginToggle = document.querySelector('.launch-signin');
+const loginError = login.querySelector('.launch-login-error');
+loginToggle.addEventListener('click', () => {
+  login.hidden = !login.hidden;
+  loginToggle.setAttribute('aria-expanded', String(!login.hidden));
+  if (!login.hidden) login.elements.username.focus();
+});
+login.addEventListener('submit', async ev => {
+  ev.preventDefault();
+  const submit = login.querySelector('button');
+  loginError.textContent = ''; submit.disabled = true;
+  try {
+    const res = await fetch('/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(Object.fromEntries(new FormData(login))) });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'That didn’t go through. Try again in a moment.');
+    location.href = '/';
+  } catch (err) {
+    loginError.textContent = err instanceof TypeError ? 'Check your connection and try again.' : err.message;
+    submit.disabled = false;
+  }
+});
+
+// Same confetti floor as the home hero, piled around the headline and kept clear of the form.
+const title = document.querySelector('.launch h1');
+document.fonts.ready
+  .then(() => import('/confetti-floor.js'))
+  .then(({ default: mountConfettiFloor }) => {
+    mountConfettiFloor(document.querySelector('.confetti-floor'), {
+      scale: 0.725,
+      focus: () => title.getBoundingClientRect(),
+      avoid: () => [title, ...document.querySelectorAll('.launch-brand, .launch-lead, #launch-form, .launch-team')].map(el => el.getBoundingClientRect())
+    });
+  })
+  .catch(() => {});
+</script>
+</body>
+</html>
