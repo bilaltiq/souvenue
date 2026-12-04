@@ -2127,3 +2127,23 @@ html body.launch-page #app #launch-email::placeholder { font-family: 'Souvenue A
   html body.launch-page #app .launch-field input#launch-email { text-align: center; }
   html body.launch-page .launch-field button { width: 100%; }
 }
+
+/* Find shows from photos: artist picks are chips, option rows sit flush left (Dec 2026) */
+html body #app .photo-show-body { gap: 14px; }
+html body #app .photo-show-picks { display: flex; flex-wrap: wrap; gap: 8px; margin: 2px 0 0; }
+html body #app .photo-show-picks legend { float: left; width: 100%; margin: 0 0 8px; padding: 0; font: 600 14px/1.3 var(--font-text); color: var(--muted); }
+html body #app#app .photo-show-picks label { position: relative; display: inline-flex; align-items: center; justify-content: center; gap: 0; width: auto; min-height: 40px; margin: 0; padding: 8px 16px; border-radius: 999px; background: #1a1e3d; color: var(--ink); font: 600 14px/1.2 var(--font-text); white-space: nowrap; cursor: pointer; transition: background-color .15s ease, color .15s ease; }
+html body #app#app .photo-show-picks label:hover { background: #232852; }
+html body #app#app .photo-show-picks label:has(input:checked) { background: var(--chip-mint); color: #04282a; }
+html body #app#app .photo-show-picks label:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+html body #app#app .photo-show-picks input[type="radio"] { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+html body #app#app .photo-show-check { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-start; column-gap: 10px; row-gap: 2px; width: auto; min-height: 0; margin: 0; padding: 0; font: 600 14px/1.4 var(--font-text); cursor: pointer; }
+html body #app#app .photo-show-check small { flex-basis: 100%; padding-left: 30px; color: var(--muted); font: 400 12px/1.4 var(--font-text); }
+html body #app#app .photo-show-check:has([data-include]) { margin-top: 6px; }
+
+/* Find shows from photos: the picker is one lavender button, native file input hidden (Dec 2026) */
+html body #app#app .photo-shows label.photo-upload { position: relative; display: inline-flex; align-items: center; justify-content: center; width: auto; height: 48px; min-height: 48px; margin: 8px 0 0; padding: 0 22px !important; border: 0 !important; border-radius: 999px !important; background: var(--soft-lilac-bg) !important; color: var(--soft-lilac-ink); font: 700 16px/1 var(--font-text); cursor: pointer; overflow: hidden; transition: background-color .15s ease, transform .1s ease; }
+html body #app#app .photo-shows label.photo-upload:hover { background: var(--soft-lilac-bg-hover) !important; }
+html body #app#app .photo-shows label.photo-upload:active { transform: translateY(1px); }
+html body #app#app .photo-shows label.photo-upload:focus-within { outline: 2px solid var(--accent); outline-offset: 3px; }
+html body #app#app .photo-shows label.photo-upload input[type="file"] { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; padding: 0 !important; border: 0 !important; opacity: 0; cursor: pointer; }
