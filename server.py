@@ -1091,7 +1091,7 @@ class Handler(BaseHTTPRequestHandler):
       if post['photo'] and (hosted() or media_ref_id(post['photo'])):post['photo']='/api/media/post/'+post['id']
      return self.reply(200,posts)
    return self.reply(404,{'error':'Not found'})
-  if p in ('/souvenue-logo.svg','/souvenue-wordmark-art.svg','/souvenue-logo-header.png'):
+  if p in ('/souvenue-logo.svg','/souvenue-wordmark-art.svg','/souvenue-logo-header.png','/favicon-32.png','/favicon-64.png','/apple-touch-icon.png'):
    b=(ROOT/'public'/Path(p).name).read_bytes();self.send_response(200);self.send_header('Content-Type',{'.png':'image/png','.webp':'image/webp'}.get(Path(p).suffix,'image/svg+xml'));self.send_header('Content-Length',str(len(b)));self.end_headers();self.wfile.write(b);return
   if p.startswith('/posters/'):
    file=ROOT/'public'/'posters'/Path(p).name
