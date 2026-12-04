@@ -8,9 +8,10 @@ talk in show, venue and artist communities, with points and leaderboards.
 - Backend: Python. `app.py` is the Flask entry point Vercel runs; `server.py`
   holds routes and logic and also runs locally with the standard library.
   Local data is SQLite (`demo.sqlite3`); hosted data is Postgres via `DATABASE_URL`.
-- Frontend: no build step. `templates/index.html` is the HTML shell that gets served
-  (`public/index.html` is a copy, so keep both identical). `public/app.js` renders every
-  page into `<main id="app">`; `public/style.css` holds all styles.
+- Frontend: no build step. `templates/index.html` is the HTML shell that gets served.
+  Don't put an `index.html` in `public/`: Vercel's CDN would serve it for `/` without going
+  through the launch gate. `public/app.js` renders every page into `<main id="app">`;
+  `public/style.css` holds all styles.
 - Deploy: Vercel redeploys souvenue.com on every push to `main`
   (repo: github.com/bilaltiq/souvenue).
 
@@ -28,8 +29,9 @@ talk in show, venue and artist communities, with points and leaderboards.
   (highlights, active states), `--line #30314e`, `--muted #b2b5d1`, `--panel #12152c`.
 - One typeface for everything: Bricolage Grotesque, loaded from Google Fonts in
   `templates/index.html` (weights 400–800, optical sizing on). `--font-display` (bold) for
-  headings and big poster numbers, `--font-text` for everything else. The only exception
-  is the "souvenue" wordmark, which stays in Hanken Grotesk medium (only weight 500 is loaded).
+  headings and big poster numbers, `--font-text` for everything else. The "souvenue"
+  wordmark is Bricolage Grotesque regular (400), matching the pitch deck (changed from
+  Hanken Grotesk medium on 2026-12-04).
 - Text sizes outside headings: lead 18 · body 16 · UI 14 · meta 12. Nothing below 12px.
 - No uppercase letter-spaced "eyebrow" tags above headings. Put real metadata
   (city, source, topic) in a sentence-case `.meta-line`.
@@ -55,6 +57,9 @@ older layers in place. The long-term plan is to move them into that section
 and delete the dead ones. Check pages visually before and after any change.
 
 ## Product notes
+- Launch gate (until launch): when hosted, every page redirects to `/launch` (waitlist,
+  `templates/launch.html`) unless signed in as a `GATE_USERNAMES` account (default `admin`).
+  `SOUVENUE_GATE=0` in Vercel opens the site; `SOUVENUE_GATE=1` turns the gate on locally.
 - "Demo studio" (`/studio`) is a local developer tool. It is not in the nav; open
   it by URL locally. app.js only renders it when `state.hosted` is false.
 - Event data is saved Ticketmaster snapshots (`ticketmaster-events.json`, `imports/`).

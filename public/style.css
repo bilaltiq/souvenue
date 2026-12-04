@@ -1435,8 +1435,8 @@ html body :is(#app, dialog) input[type="file"]:focus-visible::file-selector-butt
    Its optical-size axis tightens it at display sizes and opens it up at text sizes. */
 :root { --font-text: 'Bricolage Grotesque', Arial, sans-serif !important; --font-display: 'Bricolage Grotesque', Arial, sans-serif !important; }
 html body { font-family: var(--font-text); font-optical-sizing: auto; }
-/* The "souvenue" wordmark stays in Hanken Grotesk medium: it's the logo */
-html body header .brand, html body footer .brand, html body .footer-brand { font-family: 'Hanken Grotesk', Arial, sans-serif !important; }
+/* The "souvenue" wordmark is Bricolage Grotesque regular (Sofia switched it from Hanken medium, 2026-12-04, to match the pitch deck) */
+html body header .brand, html body footer .brand, html body .footer-brand { font-family: 'Bricolage Grotesque', Arial, sans-serif !important; font-weight: 400 !important; }
 
 /* Community categories: rounded, padded soft panels (no hard blocks, no rule on top) */
 html body #app .community-category-tile { background: #141834 !important; border: 0 !important; border-radius: 24px !important; padding: 24px 26px 26px !important; transition: background-color .2s ease; }
@@ -2094,7 +2094,7 @@ html body.launch-page main.launch { position: relative; max-width: none; min-hei
 html body.launch-page main.launch:focus { outline: none; }
 html body.launch-page .launch > :not(.confetti-floor) { position: relative; z-index: 2; }
 html body.launch-page .launch h1 { z-index: 0; margin: 0 0 24px; font-size: clamp(64px, 14vw, 168px); line-height: .9; letter-spacing: -.035em !important; text-wrap: balance; }
-html body.launch-page .launch-brand { margin: 0 0 clamp(24px, 6vh, 56px); font-family: 'Hanken Grotesk', Arial, sans-serif !important; font-weight: 500; font-size: 28px; letter-spacing: -.02em; }
+html body.launch-page .launch-brand { margin: 0 0 clamp(24px, 6vh, 56px); font-family: 'Bricolage Grotesque', Arial, sans-serif !important; font-weight: 400; font-size: 28px; letter-spacing: -.02em; }
 html body.launch-page .launch-lead { max-width: 540px; margin: 0 auto 28px; font-size: 18px; line-height: 1.55; color: var(--muted); }
 html body.launch-page #launch-form { width: 100%; max-width: 480px; margin: 0; }
 html body.launch-page .launch-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; margin: 0; }
