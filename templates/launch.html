@@ -40,6 +40,7 @@
    <p class="launch-login-error" role="alert"></p>
   </form>
  </div>
+ <p class="launch-contact">Email <a href="mailto:souvenue.co@gmail.com">souvenue.co@gmail.com</a> to learn more</p>
 </main>
 <script type="module">
 const form = document.querySelector('#launch-form');
@@ -99,7 +100,7 @@ document.fonts.ready
     mountConfettiFloor(document.querySelector('.confetti-floor'), {
       scale: 0.725,
       focus: () => title.getBoundingClientRect(),
-      avoid: () => [title, ...document.querySelectorAll('.launch-brand, .launch-lead, #launch-form, .launch-team')].map(el => el.getBoundingClientRect())
+      avoid: () => [title, ...document.querySelectorAll('.launch-brand, .launch-lead, #launch-form, .launch-contact, .launch-team')].map(el => el.getBoundingClientRect())
     });
   })
   .catch(() => {});

@@ -2098,11 +2098,11 @@ html body.launch-page .launch-brand { margin: 0 0 clamp(24px, 6vh, 56px); font-f
 html body.launch-page .launch-lead { max-width: 540px; margin: 0 auto 28px; font-size: 18px; line-height: 1.55; color: var(--muted); }
 html body.launch-page #launch-form { width: 100%; max-width: 480px; margin: 0; }
 html body.launch-page .launch-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; margin: 0; }
-html body.launch-page .launch-field { display: flex; gap: 8px; padding: 6px; border-radius: 999px; background: var(--panel); }
+html body.launch-page .launch-field { display: flex; gap: 10px; padding: 0; border-radius: 0; background: none; }
 html body.launch-page .launch-field[hidden] { display: none; }
-html body.launch-page #app .launch-field input#launch-email { flex: 1; min-width: 0; margin: 0; font-size: 16px; border-color: transparent !important; background-color: transparent !important; }
+html body.launch-page #app .launch-field input#launch-email { flex: 1; min-width: 0; height: 48px; min-height: 48px; margin: 0; padding: 0 22px; font-size: 16px; border-radius: 999px; border-color: transparent !important; background-color: var(--panel) !important; }
 html body.launch-page #app .launch-field input#launch-email:focus-visible { border-color: var(--accent) !important; }
-html body.launch-page .launch-field button { flex: none; min-height: 48px; margin: 0; }
+html body.launch-page #app .launch-field button { flex: none; margin: 0; padding: 0 26px !important; border-radius: 999px; }
 html body.launch-page .launch-field button:disabled { opacity: .7; cursor: progress; }
 html body.launch-page .launch-trap { position: absolute; left: -9999px; width: 1px; height: 1px; opacity: 0; }
 html body.launch-page .launch-status { min-height: 24px; margin: 12px 0 0; font-size: 14px; color: var(--muted); }
@@ -2120,11 +2120,12 @@ html body.launch-page .launch-login-error:empty { min-height: 0; }
 /* The "@" in emails matches the site's .at (system font): inputs can't wrap one character in a span,
    so this face covers only U+0040 and everything else falls through to the text font. */
 @font-face { font-family: 'Souvenue At'; src: local('Helvetica Neue'), local('HelveticaNeue'), local('Arial'), local('ArialMT'), local('Roboto'); unicode-range: U+0040; }
-html body.launch-page #app :is(#launch-email, #login-username, .launch-status),
+html body.launch-page #app :is(#launch-email, #login-username, .launch-status, .launch-contact),
 html body.launch-page #app #launch-email::placeholder { font-family: 'Souvenue At', var(--font-text) !important; }
+html body.launch-page .launch-contact { max-width: 480px; margin: 20px auto 0; font-size: 16px; line-height: 1.5; color: var(--muted); }
+html body.launch-page .launch-contact a { color: var(--accent); text-decoration: underline; text-underline-offset: 3px; overflow-wrap: anywhere; }
 @media (max-width: 480px) {
-  html body.launch-page .launch-field { flex-direction: column; border-radius: 24px; }
-  html body.launch-page #app .launch-field input#launch-email { text-align: center; }
+  html body.launch-page .launch-field { flex-direction: column; gap: 12px; }
   html body.launch-page .launch-field button { width: 100%; }
 }
 

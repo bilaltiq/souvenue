@@ -1,6 +1,7 @@
 import base64
 """Exercise real request handlers and database without needing a network port."""
 import unittest,tempfile,io,json
+import re
 from pathlib import Path
 import server
 class Response:
@@ -78,7 +79,7 @@ class Flow(unittest.TestCase):
   with tempfile.TemporaryDirectory() as tmp:
    server.DB=Path(tmp)/'test.sqlite3';server.initialize()
    page=Response('GET','/launch');self.assertEqual(page.status,200)
-   self.assertIn(b'launch-form',page.data);self.assertNotIn(b'<a ',page.data);self.assertIn(b'id="launch-login"',page.data)   # no links out; the team signs in right here
+   self.assertIn(b'launch-form',page.data);self.assertEqual(re.findall(rb'<a [^>]*>',page.data),[b'<a href="mailto:souvenue.co@gmail.com">']);self.assertIn(b'id="launch-login"',page.data)   # no links out but the contact email; the team signs in right here
    for bad in ['', 'not-an-email', 'a@b', 'two@@at.com', 'space @x.com', 'x'*250+'@x.com']:
     self.assertEqual(Response('POST','/api/waitlist',{'email':bad}).status,400)
    self.assertEqual(Response('POST','/api/waitlist',{'email':'  Fan@Example.com '}).status,200)

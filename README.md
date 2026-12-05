@@ -25,7 +25,8 @@ No Python packages, Node installation, build step, or API keys are required to r
 - `server.py` — HTTP routes, account sessions, SQLite storage, posts, communities, concert logs, points, and check-in logic.
 - `public/app.js` — browser navigation and interfaces.
 - `public/style.css` — dark theme and responsive styling.
-- `public/index.html` — application shell.
+- `templates/index.html` — application shell, served by the Python app (no copy in `public/`, so Vercel's CDN can't serve `/` around the launch gate).
+- `templates/launch.html` — the pre-launch waitlist page every visitor sees until launch.
 - `public/artists/` — artist photographs.
 - `*.json` and `imports/` — saved artist, event, historical show, genre, photo attribution, and venue location data.
 - `import_*.py` and `fetch_artist_*.py` — optional data refresh scripts. These require internet access. Review them before refreshing saved datasets.
