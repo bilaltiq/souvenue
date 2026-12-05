@@ -2110,7 +2110,7 @@ html body.launch-page .launch-status[data-tone="error"] { color: var(--pink); }
 html body.launch-page .launch-status[data-tone="done"] { margin-top: 0; padding: 16px 20px; border-radius: 20px; background: var(--panel); color: var(--ink); font-size: 16px; }
 html body.launch-page .launch-brand { display: inline-flex; align-items: center; gap: 4px; }
 html body.launch-page .launch-logo { width: 54px; height: auto; }
-html body.launch-page .launch-team { margin-top: clamp(32px, 7vh, 64px); width: 100%; max-width: 360px; }
+html body.launch-page .launch-team { margin-top: clamp(20px, 4vh, 40px); width: 100%; max-width: 360px; }
 html body.launch-page .launch-team button.text-action { font-size: 14px; padding: 12px 16px; }
 html body.launch-page #launch-login { display: grid; gap: 8px; margin: 4px 0 0; }
 html body.launch-page #launch-login[hidden] { display: none; }
