@@ -62,4 +62,10 @@ and delete the dead ones. Check pages visually before and after any change.
   `SOUVENUE_GATE=0` in Vercel opens the site; `SOUVENUE_GATE=1` turns the gate on locally.
 - "Demo studio" (`/studio`) is a local developer tool. It is not in the nav; open
   it by URL locally. app.js only renders it when `state.hosted` is false.
+- Privacy policy: `templates/privacy.html`, served at `/privacy` and open while the launch gate is on
+  (`GATE_OPEN_PAGES` in server.py). It must match what the code does. Whenever a change touches
+  what's collected, stored, shown to others, kept, or sent to a provider (new fields, uploads,
+  location, cookies or localStorage, analytics, email, sign-in providers, account deletion, a new
+  service), update the policy in the same change and bump its "Last updated" date. Tell Sofia
+  what changed in it.
 - Event data is saved Ticketmaster snapshots (`ticketmaster-events.json`, `imports/`).

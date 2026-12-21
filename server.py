@@ -286,7 +286,8 @@ def gate_on():
  return flag=='1' if flag else hosted()
 def gate_usernames():return {clean_username(x) for x in os.environ.get('GATE_USERNAMES','admin').split(',') if x.strip()}
 def gate_admits(u):return bool(u and clean_username(u.get('username')) in gate_usernames())
-def gate_covers_get(path):return path!='/launch' and (path.startswith('/api/') or Path(path).suffix.lower() not in GATE_STATIC)
+GATE_OPEN_PAGES=('/launch','/privacy')   # readable by everyone while the gate is on
+def gate_covers_get(path):return path not in GATE_OPEN_PAGES and (path.startswith('/api/') or Path(path).suffix.lower() not in GATE_STATIC)
 def add_usernames(c):
  """Give every account a unique @username, and let display names repeat."""
  if 'username' not in [r[1] for r in c.execute('PRAGMA table_info(users)')]:c.execute('ALTER TABLE users ADD COLUMN username TEXT')
@@ -934,8 +935,8 @@ class Handler(BaseHTTPRequestHandler):
   if gate_on() and gate_covers_get(p) and not self.gate_passed():
    if p.startswith('/api/'):return self.gate_reply()
    self.send_response(302);self.send_header('Location','/launch');self.send_header('Cache-Control','no-store');self.send_header('Content-Length','0');self.end_headers();return
-  if p=='/launch':  # standalone waitlist page: no header or nav, just the email form and a sign-in for the team
-   b=(ROOT/'templates'/'launch.html').read_bytes();self.send_response(200);self.send_header('Content-Type','text/html');self.send_header('Cache-Control','no-cache');self.send_header('Content-Length',str(len(b)));self.end_headers();self.wfile.write(b);return
+  if p in GATE_OPEN_PAGES:  # standalone pages: /launch is the waitlist (email form + team sign-in), /privacy the privacy policy
+   b=(ROOT/'templates'/(p[1:]+'.html')).read_bytes();self.send_response(200);self.send_header('Content-Type','text/html');self.send_header('Cache-Control','no-cache');self.send_header('Content-Length',str(len(b)));self.end_headers();self.wfile.write(b);return
   if p.startswith('/api/'):
    with db() as c:
     u=self.user(c)

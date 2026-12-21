@@ -109,8 +109,7 @@ function home(){
   </section>
   <section class="how">
    <div><h2>Talk about the night with people who were there.</h2><p>Share photos and memories in conversations built around shows and artists.</p><a href="/communities">Explore communities</a></div>
-  </section>
-  <footer><strong>souvenue</strong><span>Independent prototype · Event listings can change · <a href="/credits">Credits</a></span></footer>`;
+  </section>`;
  // Fit the two-line headline: as wide as ~92% of the column, but never taller than the
  // space left on the first screen. The font widens as it shrinks, so refine in passes.
  const heroSection=document.querySelector('.hero'),heroBox=document.querySelector('.hero-copy'),heroTitle=heroBox?.querySelector('h1');

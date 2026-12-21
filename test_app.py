@@ -79,7 +79,7 @@ class Flow(unittest.TestCase):
   with tempfile.TemporaryDirectory() as tmp:
    server.DB=Path(tmp)/'test.sqlite3';server.initialize()
    page=Response('GET','/launch');self.assertEqual(page.status,200)
-   self.assertIn(b'launch-form',page.data);self.assertEqual(re.findall(rb'<a [^>]*>',page.data),[b'<a href="mailto:souvenue.co@gmail.com">']);self.assertIn(b'id="launch-login"',page.data)   # no links out but the contact email; the team signs in right here
+   self.assertIn(b'launch-form',page.data);self.assertEqual(re.findall(rb'<a [^>]*>',page.data),[b'<a href="mailto:souvenue.co@gmail.com">',b'<a href="/privacy">']);self.assertIn(b'id="launch-login"',page.data)   # no links out but the contact email and the privacy policy; the team signs in right here
    for bad in ['', 'not-an-email', 'a@b', 'two@@at.com', 'space @x.com', 'x'*250+'@x.com']:
     self.assertEqual(Response('POST','/api/waitlist',{'email':bad}).status,400)
    self.assertEqual(Response('POST','/api/waitlist',{'email':'  Fan@Example.com '}).status,200)
@@ -97,6 +97,7 @@ class Flow(unittest.TestCase):
     for path in ['/','/artists','/event/x','/tap/x','/log']:
      r=Response('GET',path);self.assertEqual(r.status,302);self.assertEqual(r.headers['Location'],'/launch')
     self.assertEqual(Response('GET','/launch').status,200)
+    r=Response('GET','/privacy');self.assertEqual(r.status,200);self.assertIn(b'Privacy policy',r.data)   # readable before launch
     self.assertEqual(Response('GET','/style.css').status,200)
     self.assertEqual(Response('GET','/api/state').status,403)
     self.assertEqual(Response('GET','/api/state',cookie=fan).status,403)   # an older session from another account stays out
