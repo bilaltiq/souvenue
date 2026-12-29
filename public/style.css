@@ -2178,6 +2178,11 @@ html body footer.site-footer { display: flex; flex-wrap: wrap; align-items: base
 html body footer.site-footer strong { font-size: 20px; font-weight: 400; letter-spacing: -.03em; color: var(--ink); }
 html body footer.site-footer span { font-size: 14px; }
 html body footer.site-footer a { display: inline-block; padding: 6px 0; }
+html body footer.site-footer a.footer-instagram { display: inline-flex; align-items: center; justify-content: center; width: 44px; height: 44px; margin: -10px -10px -10px 0; padding: 0; align-self: center; color: var(--accent); transition: color .15s ease; }
+html body footer.site-footer a.footer-instagram:hover { color: var(--pink); }
+html body footer.site-footer .icon-instagram { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 1.8; }
+html body footer.site-footer .icon-instagram .dot { fill: currentColor; stroke: none; }
+@media (max-width: 760px) { html body footer.site-footer a.footer-instagram { margin: -4px 0 0 -10px; align-self: flex-start; } }
 @media (max-width: 760px) { html body footer.site-footer { flex-direction: column; align-items: flex-start; padding-inline: 20px; } }
 html body dialog#auth .auth-privacy a { color: var(--accent); text-decoration: underline; text-underline-offset: 3px; }
 html body dialog#auth#auth .auth-privacy { margin: 8px 0 20px; }
