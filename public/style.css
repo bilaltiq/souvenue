@@ -2120,10 +2120,15 @@ html body.launch-page .launch-login-error:empty { min-height: 0; }
 /* The "@" in emails matches the site's .at (system font): inputs can't wrap one character in a span,
    so this face covers only U+0040 and everything else falls through to the text font. */
 @font-face { font-family: 'Souvenue At'; src: local('Helvetica Neue'), local('HelveticaNeue'), local('Arial'), local('ArialMT'), local('Roboto'); unicode-range: U+0040; }
-html body.launch-page #app :is(#launch-email, #login-username, .launch-status, .launch-contact),
+html body.launch-page #app :is(#launch-email, #login-username, .launch-status, .launch-contact, .launch-social),
 html body.launch-page #app #launch-email::placeholder { font-family: 'Souvenue At', var(--font-text) !important; }
 html body.launch-page .launch-contact { max-width: 480px; margin: 20px auto 0; font-size: 16px; line-height: 1.5; color: var(--muted); }
 html body.launch-page .launch-contact a { color: var(--accent); text-decoration: underline; text-underline-offset: 3px; overflow-wrap: anywhere; }
+html body.launch-page .launch-social { margin: 12px auto 0; font-size: 16px; line-height: 1.5; }
+html body.launch-page .launch-social a { display: inline-flex; align-items: center; justify-content: center; width: 44px; height: 44px; border-radius: 50%; color: var(--accent); transition: color .15s ease; }
+html body.launch-page .launch-social a:hover { color: var(--pink); }
+html body.launch-page .launch-social .icon-instagram { width: 26px; height: 26px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; }
+html body.launch-page .launch-social .icon-instagram .dot { fill: currentColor; stroke: none; }
 @media (max-width: 480px) {
   html body.launch-page .launch-field { flex-direction: column; gap: 12px; }
   html body.launch-page .launch-field button { width: 100%; }

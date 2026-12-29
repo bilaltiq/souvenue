@@ -79,7 +79,7 @@ class Flow(unittest.TestCase):
   with tempfile.TemporaryDirectory() as tmp:
    server.DB=Path(tmp)/'test.sqlite3';server.initialize()
    page=Response('GET','/launch');self.assertEqual(page.status,200)
-   self.assertIn(b'launch-form',page.data);self.assertEqual(re.findall(rb'<a [^>]*>',page.data),[b'<a href="mailto:hello@souvenue.com">',b'<a href="/privacy">']);self.assertIn(b'id="launch-login"',page.data)   # no links out but the contact email and the privacy policy; the team signs in right here
+   self.assertIn(b'launch-form',page.data);self.assertEqual(re.findall(rb'<a [^>]*>',page.data),[b'<a href="mailto:hello@souvenue.com">',b'<a href="/privacy">',b'<a href="https://www.instagram.com/_souvenue/" target="_blank" rel="noopener" aria-label="Souvenue on Instagram" title="Souvenue on Instagram">']);self.assertIn(b'id="launch-login"',page.data)   # no links out but the contact email, the privacy policy and Instagram; the team signs in right here
    for bad in ['', 'not-an-email', 'a@b', 'two@@at.com', 'space @x.com', 'x'*250+'@x.com']:
     self.assertEqual(Response('POST','/api/waitlist',{'email':bad}).status,400)
    self.assertEqual(Response('POST','/api/waitlist',{'email':'  Fan@Example.com '}).status,200)

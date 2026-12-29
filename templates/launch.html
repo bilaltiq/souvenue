@@ -41,6 +41,7 @@
   </form>
  </div>
  <p class="launch-contact">Email <a href="mailto:hello@souvenue.com">hello@souvenue.com</a> to connect and to learn more · <a href="/privacy">Privacy</a></p>
+ <p class="launch-social"><a href="https://www.instagram.com/_souvenue/" target="_blank" rel="noopener" aria-label="Souvenue on Instagram" title="Souvenue on Instagram"><svg class="icon-instagram" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="5"/><circle cx="12" cy="12" r="4"/><circle cx="17.5" cy="6.5" r="1" class="dot"/></svg></a></p>
 </main>
 <script type="module">
 const form = document.querySelector('#launch-form');
@@ -100,7 +101,7 @@ document.fonts.ready
     mountConfettiFloor(document.querySelector('.confetti-floor'), {
       scale: 0.725,
       focus: () => title.getBoundingClientRect(),
-      avoid: () => [title, ...document.querySelectorAll('.launch-brand, .launch-lead, #launch-form, .launch-contact, .launch-team')].map(el => el.getBoundingClientRect())
+      avoid: () => [title, ...document.querySelectorAll('.launch-brand, .launch-lead, #launch-form, .launch-contact, .launch-social, .launch-team')].map(el => el.getBoundingClientRect())
     });
   })
   .catch(() => {});
