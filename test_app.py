@@ -8,12 +8,64 @@ class Response:
  def __init__(self,method,path,data=None,cookie=''):
   if path=='/api/register' and data and 'username' not in data:  # most tests only care about the display name
    import re;data={**data,'username':(re.sub(r'[^a-z0-9]+','_',str(data.get('name','')).lower()).strip('_')+'_fan')[:20]}
+  if path=='/api/register' and data is not None and 'agree' not in data:data={**data,'agree':True}   # sign-up asks for 13+ and the Terms
   h=object.__new__(server.Handler);raw=json.dumps(data or {}).encode();h.path=path;h.headers={'Content-Length':str(len(raw)),'Cookie':cookie};h.rfile=io.BytesIO(raw);h.wfile=io.BytesIO();self.status=None;self.headers={}
   h.send_response=lambda status:setattr(self,'status',status)
   h.send_header=lambda k,v:self.headers.update({k:v})
   h.end_headers=lambda:None
   getattr(h,'do_'+method)();self.data=json.loads(h.wfile.getvalue()) if path.startswith('/api/') else h.wfile.getvalue()
 class Flow(unittest.TestCase):
+ def test_sign_up_needs_13_and_terms(self):
+  from unittest.mock import patch
+  with tempfile.TemporaryDirectory() as tmp:
+   server.DB=Path(tmp)/'test.sqlite3';server.initialize()
+   base={'name':'Lucille','username':'lucille','password':'demo-pass-123','email':'lucille@example.com'}
+   for agree in (False,'on',None):
+    r=Response('POST','/api/register',{**base,'agree':agree});self.assertEqual(r.status,400);self.assertIn('13 or older',r.data['error'])
+   with server.db() as c:self.assertEqual(c.execute('SELECT COUNT(*) FROM users').fetchone()[0],0)
+   self.assertEqual(Response('POST','/api/register',{**base,'agree':True}).status,200)
+   with server.db() as c:self.assertIsNotNone(c.execute("SELECT terms_accepted FROM users WHERE username='lucille'").fetchone()[0])
+   for page in ('/terms','/privacy'):
+    with patch.dict('os.environ',{'SOUVENUE_GATE':'1'}):r=Response('GET',page)
+    self.assertEqual(r.status,200)
+   self.assertIn(b'Copyright complaints',Response('GET','/terms').data)
+ def test_delete_account(self):
+  from unittest.mock import patch
+  with tempfile.TemporaryDirectory() as tmp:
+   server.DB=Path(tmp)/'test.sqlite3';server.initialize()
+   reg=lambda name:Response('POST','/api/register',{'name':name,'username':name.lower(),'password':'demo-pass-123','email':name.lower()+'@example.com'}).headers['Set-Cookie'].split(';')[0]
+   me,other=reg('Gene'),reg('Kitty')
+   with server.db() as c:
+    uid=c.execute("SELECT id FROM users WHERE username='gene'").fetchone()[0];oid=c.execute("SELECT id FROM users WHERE username='kitty'").fetchone()[0]
+    c.execute("INSERT INTO threads(id,scope,user,title,body,created) VALUES('t1','show:x',?,'Setlist?','',0)",(uid,))
+    c.execute("INSERT INTO thread_replies(id,thread,user,body,created) VALUES('r1','t1',?,'Same',0)",(oid,))
+    c.execute("INSERT INTO thread_replies(id,thread,user,body,created) VALUES('r2','t-other',?,'Hi',0)",(uid,))
+    c.execute("INSERT INTO feed_posts(id,user,body,photo,event_id,category,created) VALUES('f1',?,'','x','e','show',0)",(uid,))
+    c.execute("INSERT INTO media(id,owner,store,key,mime,bytes,status,created) VALUES('m1',?,'local','media/k.jpg','image/jpeg',1,'ready',0)",(uid,))
+    c.execute("INSERT INTO communities(id,name,description,topic,creator,starter,created) VALUES('c1','Fans','','music',?,0,0)",(uid,))
+    c.execute("INSERT INTO friendships(low,high,sender,status,created) VALUES(?,?,?,'accepted',0)",tuple(sorted([uid,oid]))+(uid,))
+    c.execute("INSERT INTO blocks(blocker,blocked,created) VALUES(?,?,0)",(oid,uid))
+    c.execute("INSERT INTO reports(id,reporter,target_type,target_id,target_user,reason,created) VALUES('p1',?,'user',?,?,'spam',0)",(oid,uid,uid))
+    c.commit()
+   self.assertEqual(Response('POST','/api/account-delete',{}).status,401)   # signed out
+   self.assertEqual(Response('POST','/api/account-delete',{'password':'wrong-pass'},cookie=me).status,401)
+   with patch.object(server,'media_delete') as removed:
+    r=Response('POST','/api/account-delete',{'password':'demo-pass-123'},cookie=me)
+   self.assertEqual(r.status,200);self.assertIn('Max-Age=0',r.headers['Set-Cookie'])
+   removed.assert_called_once_with('local','media/k.jpg')
+   self.assertIsNone(Response('GET','/api/state',cookie=me).data['user'])
+   self.assertEqual(Response('POST','/api/login',{'username':'gene','password':'demo-pass-123'}).status,401)
+   with server.db() as c:
+    for table,col in (('users','id'),('threads','user'),('thread_replies','user'),('feed_posts','user'),('media','owner'),('sessions','user')):
+     self.assertEqual(c.execute(f'SELECT COUNT(*) FROM {table} WHERE {col}=?',(uid,)).fetchone()[0],0,table)
+    self.assertIsNone(c.execute("SELECT 1 FROM thread_replies WHERE id='r1'").fetchone())   # replies in their thread go too
+    self.assertEqual(c.execute('SELECT COUNT(*) FROM friendships').fetchone()[0]+c.execute('SELECT COUNT(*) FROM blocks').fetchone()[0]+c.execute('SELECT COUNT(*) FROM reports').fetchone()[0],0)
+    self.assertIsNone(c.execute("SELECT creator FROM communities WHERE id='c1'").fetchone()[0])   # the community stays
+   self.assertIsNotNone(Response('GET','/api/state',cookie=other).data['user'])
+   # The team account survives while the gate is on
+   g=reg('Admin')
+   with patch.dict('os.environ',{'SOUVENUE_GATE':'1'}):self.assertEqual(Response('POST','/api/account-delete',{'password':'demo-pass-123'},cookie=g).status,403)
+   self.assertEqual(Response('POST','/api/account-delete',{'password':'demo-pass-123'},cookie=g).status,200)
  def test_gps_checkin(self):
   from unittest.mock import patch
   from datetime import datetime,timedelta
@@ -79,7 +131,7 @@ class Flow(unittest.TestCase):
   with tempfile.TemporaryDirectory() as tmp:
    server.DB=Path(tmp)/'test.sqlite3';server.initialize()
    page=Response('GET','/launch');self.assertEqual(page.status,200)
-   self.assertIn(b'launch-form',page.data);links=re.findall(rb'<a [^>]*>',page.data);self.assertEqual(links[:2],[b'<a href="mailto:hello@souvenue.com">',b'<a href="/privacy">']);self.assertEqual([re.search(rb'aria-label="Souvenue on ([^"]+)"',l).group(1) for l in links[2:]],[b'Instagram',b'TikTok',b'X',b'Reddit',b'LinkedIn']);self.assertTrue(all(b'target="_blank" rel="noopener"' in l for l in links[2:]));self.assertIn(b'id="launch-login"',page.data)   # no links out but the contact email, the privacy policy and the social accounts; the team signs in right here
+   self.assertIn(b'launch-form',page.data);links=re.findall(rb'<a [^>]*>',page.data);self.assertEqual(links[:3],[b'<a href="mailto:hello@souvenue.com">',b'<a href="/terms">',b'<a href="/privacy">']);self.assertEqual([re.search(rb'aria-label="Souvenue on ([^"]+)"',l).group(1) for l in links[3:]],[b'Instagram',b'TikTok',b'X',b'Reddit',b'LinkedIn']);self.assertTrue(all(b'target="_blank" rel="noopener"' in l for l in links[3:]));self.assertIn(b'id="launch-login"',page.data)   # no links out but the contact email, the Terms, the privacy policy and the social accounts; the team signs in right here
    for bad in ['', 'not-an-email', 'a@b', 'two@@at.com', 'space @x.com', 'x'*250+'@x.com']:
     self.assertEqual(Response('POST','/api/waitlist',{'email':bad}).status,400)
    self.assertEqual(Response('POST','/api/waitlist',{'email':'  Fan@Example.com '}).status,200)

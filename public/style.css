@@ -2190,3 +2190,11 @@ html body footer.site-footer .icon-brand { width: 20px; height: 20px; fill: curr
 html body dialog#auth .auth-privacy a { color: var(--accent); text-decoration: underline; text-underline-offset: 3px; }
 html body dialog#auth#auth .auth-privacy { margin: 8px 0 20px; }
 html body dialog#auth#auth .auth-switch.auth-register-only { margin-top: 20px; }
+/* Sign-up: "I'm 13 or older and agree to the Terms" checkbox. */
+html body dialog#auth#auth label.auth-agree { display: flex; align-items: flex-start; gap: 10px !important; font: 400 14px/1.45 var(--font-text); color: var(--muted); cursor: pointer; }
+html body dialog#auth#auth label.auth-agree[hidden] { display: none; }
+html body dialog#auth#auth label.auth-agree input { margin-top: 1px !important; }
+/* Settings → Delete account: the one destructive button, soft red with dark text. */
+html body #app#app:not(#_):not(#_) .delete-account button.danger { background: #ff8a99 !important; color: #2a0710 !important; }
+html body #app#app:not(#_):not(#_) .delete-account button.danger:hover { background: #ffa3ae !important; }
+html body #app#app .delete-account [role="status"] { margin-top: 12px; }

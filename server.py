@@ -272,6 +272,21 @@ def remove_requested_accounts(c):
    c.execute('DELETE FROM friendships WHERE low=? OR high=?',(uid,uid))
    c.execute('DELETE FROM users WHERE id=?',(uid,))
   c.execute('INSERT INTO maintenance(name) VALUES(?)',(marker,))
+AGREE_ERROR='To create an account, confirm you’re 13 or older and agree to the Terms.'
+def delete_account(c,uid):
+ """Remove an account and everything it added: posts, photos and videos (files too), threads, replies,
+ messages, logs, check-ins, friendships, blocks and reports. Other people's replies in its threads go with them.
+ Communities it started stay for their members. Moderator action records stay (they hold no personal data)."""
+ for m in c.execute('SELECT store,key FROM media WHERE owner=?',(uid,)).fetchall():media_delete(m['store'],m['key'])
+ c.execute('DELETE FROM media WHERE owner=?',(uid,))
+ c.execute('DELETE FROM thread_replies WHERE thread IN (SELECT id FROM threads WHERE user=?)',(uid,))
+ for table in ('sessions','attendance','concert_logs','feed_posts','posts','thread_replies','threads','community_messages','community_members'):
+  c.execute(f'DELETE FROM {table} WHERE user=?',(uid,))
+ c.execute('DELETE FROM friendships WHERE low=? OR high=?',(uid,uid))
+ c.execute('DELETE FROM blocks WHERE blocker=? OR blocked=?',(uid,uid))
+ c.execute('DELETE FROM reports WHERE reporter=? OR target_user=?',(uid,uid))
+ c.execute('UPDATE communities SET creator=NULL WHERE creator=?',(uid,))
+ c.execute('DELETE FROM users WHERE id=?',(uid,))
 USERNAME_RE=re.compile(r'[a-z0-9._]{3,20}')
 EMAIL_RE=re.compile(r'[^@\s]{1,64}@[^@\s.]+(\.[^@\s.]+)+')
 def clean_username(value):return str(value or '').strip().lstrip('@').lower()
@@ -286,7 +301,7 @@ def gate_on():
  return flag=='1' if flag else hosted()
 def gate_usernames():return {clean_username(x) for x in os.environ.get('GATE_USERNAMES','admin').split(',') if x.strip()}
 def gate_admits(u):return bool(u and clean_username(u.get('username')) in gate_usernames())
-GATE_OPEN_PAGES=('/launch','/privacy')   # readable by everyone while the gate is on
+GATE_OPEN_PAGES=('/launch','/privacy','/terms')   # readable by everyone while the gate is on
 def gate_covers_get(path):return path not in GATE_OPEN_PAGES and (path.startswith('/api/') or Path(path).suffix.lower() not in GATE_STATIC)
 def add_usernames(c):
  """Give every account a unique @username, and let display names repeat."""
@@ -390,6 +405,7 @@ def add_moderation(c):
  if 'is_admin' not in user_cols:c.execute('ALTER TABLE users ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0')
  if 'banned' not in user_cols:c.execute('ALTER TABLE users ADD COLUMN banned INTEGER NOT NULL DEFAULT 0')
  if 'created' not in user_cols:c.execute('ALTER TABLE users ADD COLUMN created REAL')   # NULL for accounts made before this existed
+ if 'terms_accepted' not in user_cols:c.execute('ALTER TABLE users ADD COLUMN terms_accepted REAL')   # when they confirmed 13+ and agreed to the Terms
  # ADMIN_USERNAMES (comma-separated @usernames) promotes accounts to admin; it never demotes anyone.
  for handle in [clean_username(x) for x in os.environ.get('ADMIN_USERNAMES','').split(',') if x.strip()]:
   c.execute('UPDATE users SET is_admin=1 WHERE username=?',(handle,))
@@ -935,7 +951,7 @@ class Handler(BaseHTTPRequestHandler):
   if gate_on() and gate_covers_get(p) and not self.gate_passed():
    if p.startswith('/api/'):return self.gate_reply()
    self.send_response(302);self.send_header('Location','/launch');self.send_header('Cache-Control','no-store');self.send_header('Content-Length','0');self.end_headers();return
-  if p in GATE_OPEN_PAGES:  # standalone pages: /launch is the waitlist (email form + team sign-in), /privacy the privacy policy
+  if p in GATE_OPEN_PAGES:  # standalone pages: /launch is the waitlist (email form + team sign-in), /privacy and /terms the policies
    b=(ROOT/'templates'/(p[1:]+'.html')).read_bytes();self.send_response(200);self.send_header('Content-Type','text/html');self.send_header('Cache-Control','no-cache');self.send_header('Content-Length',str(len(b)));self.end_headers();self.wfile.write(b);return
   if p.startswith('/api/'):
    with db() as c:
@@ -1152,8 +1168,9 @@ class Handler(BaseHTTPRequestHandler):
      if not 2<=len(name)<=40:return self.reply(400,{'error':'Use a display name of 2–40 characters.'})
      if not USERNAME_RE.fullmatch(handle):return self.reply(400,{'error':'Usernames are 3–20 characters: letters, numbers, dots and underscores.'})
      if len(pw)<8:return self.reply(400,{'error':'Use a password of at least 8 characters.'})
+     if data.get('agree') is not True:return self.reply(400,{'error':AGREE_ERROR})
      if c.execute('SELECT 1 FROM users WHERE username=?',(handle,)).fetchone():return self.reply(409,{'error':'That username is taken. Try another.'})
-     salt=secrets.token_hex(16);uid=secrets.token_hex(16);digest=password_digest(pw,salt);c.execute('INSERT INTO users(id,name,username,password,salt,created) VALUES(?,?,?,?,?,?)',(uid,name,handle,digest,salt,time.time()))
+     salt=secrets.token_hex(16);uid=secrets.token_hex(16);digest=password_digest(pw,salt);c.execute('INSERT INTO users(id,name,username,password,salt,created,terms_accepted) VALUES(?,?,?,?,?,?,?)',(uid,name,handle,digest,salt,time.time(),time.time()))
     if p=='/api/login':
      typed=str(data.get('username',data.get('name',''))).strip();pw=str(data.get('password',''))
      r=c.execute('SELECT * FROM users WHERE username=?',(clean_username(typed),)).fetchone()
@@ -1332,6 +1349,14 @@ class Handler(BaseHTTPRequestHandler):
      enabled=data.get('enabled')
      if not isinstance(enabled,bool):return self.reply(400,{'error':'Choose whether to appear on leaderboards.'})
      c.execute('UPDATE users SET leaderboard_opt_in=? WHERE id=?',(int(enabled),u['id']));return self.reply(200,{'enabled':enabled})
+    if p=='/api/account-delete':
+     me=c.execute('SELECT username,password,salt FROM users WHERE id=?',(u['id'],)).fetchone()
+     if me['password']:
+      if not password_matches(str(data.get('password','')),me['password'],me['salt']):return self.reply(401,{'error':'Enter your current password to delete your account.'})
+     elif clean_username(data.get('confirm'))!=clean_username(me['username']):return self.reply(400,{'error':'Type your username to confirm.'})
+     if gate_on() and gate_admits({'username':me['username']}):return self.reply(403,{'error':'This team account can’t be deleted while the launch gate is on.'})
+     delete_account(c,u['id']);c.commit()
+     self.send_response(200);self.send_header('Set-Cookie','session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0'+('; Secure' if hosted() else ''));self.send_header('Content-Type','application/json');self.end_headers();self.wfile.write(b'{"ok":true}');return
     if p=='/api/privacy':
      visibility=data.get('visibility')
      if visibility not in ('public','private'):return self.reply(400,{'error':'Choose Public or Private.'})
