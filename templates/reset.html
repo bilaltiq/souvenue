@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#080b18">
+<meta name="color-scheme" content="dark">
+<meta name="referrer" content="no-referrer">
+<title>Souvenue · Choose a new password</title><link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png"><link rel="icon" type="image/png" sizes="64x64" href="/favicon-64.png"><link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400..800&family=Hanken+Grotesk:wght@500&display=swap">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body class="policy-page">
+<!-- Standalone page, open while the launch gate is on: the link in a password reset email lands here (/reset#token). -->
+<main id="app" class="policy email-link-page" tabindex="-1">
+ <a class="policy-brand" href="/" translate="no">souvenue<img src="/souvenue-logo-header.png" alt="" aria-hidden="true" width="52" height="43"></a>
+ <h1>Choose a new password.</h1>
+ <form id="reset-form" class="email-link-form">
+  <label>New password<input name="password" type="password" required minlength="8" autocomplete="new-password"></label>
+  <p class="meta-line">At least 8 characters. Saving it signs you out on your other devices.</p>
+  <button>Save password</button>
+  <p id="reset-status" role="status"></p>
+ </form>
+ <p class="policy-back"><a href="/">Back to Souvenue</a></p>
+</main>
+<script>
+const token=location.hash.slice(1);history.replaceState(null,'',location.pathname);
+const form=document.querySelector('#reset-form'),status=document.querySelector('#reset-status');
+if(!token){form.querySelector('button').disabled=true;status.textContent='This link is missing its code. Open the link from your email again.'}
+form.onsubmit=async ev=>{ev.preventDefault();const button=form.querySelector('button');button.disabled=true;status.textContent='';
+ try{const r=await fetch('/api/reset-password',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token,password:form.password.value})});const data=await r.json();if(!r.ok)throw new Error(data.error||'Something went wrong. Try again.');
+  form.querySelector('label').hidden=true;form.querySelector('.meta-line').hidden=true;button.hidden=true;
+  if(data.signed_in===false)status.textContent='Password saved. Souvenue isn’t open yet. We’ll email you when it launches.';
+  else{status.innerHTML='Password saved. You’re signed in. <a href="/profile">Go to your profile</a>.'}
+ }catch(err){status.textContent=err.message;button.disabled=false}};
+</script>
+</body>
+</html>

@@ -7,14 +7,40 @@ import server
 class Response:
  def __init__(self,method,path,data=None,cookie=''):
   if path=='/api/register' and data and 'username' not in data:  # most tests only care about the display name
-   import re;data={**data,'username':(re.sub(r'[^a-z0-9]+','_',str(data.get('name','')).lower()).strip('_')+'_fan')[:20]}
-  if path=='/api/register' and data is not None and 'agree' not in data:data={**data,'agree':True}   # sign-up asks for 13+ and the Terms
+   data={**data,'username':(re.sub(r'[^a-z0-9]+','_',str(data.get('name','')).lower()).strip('_')+'_fan')[:20]}
+  if path=='/api/register' and data and 'email' not in data:data={**data,'email':re.sub(r'[^a-z0-9._]','',str(data.get('username','x')).lower())+'@example.com'}
+  if path in ('/api/register','/api/google') and data is not None and 'agree' not in data:data={**data,'agree':True}   # sign-up asks for 13+ and the Terms
   h=object.__new__(server.Handler);raw=json.dumps(data or {}).encode();h.path=path;h.headers={'Content-Length':str(len(raw)),'Cookie':cookie};h.rfile=io.BytesIO(raw);h.wfile=io.BytesIO();self.status=None;self.headers={}
   h.send_response=lambda status:setattr(self,'status',status)
   h.send_header=lambda k,v:self.headers.update({k:v})
   h.end_headers=lambda:None
   getattr(h,'do_'+method)();self.data=json.loads(h.wfile.getvalue()) if path.startswith('/api/') else h.wfile.getvalue()
 class Flow(unittest.TestCase):
+ def setUp(self):
+  from unittest.mock import patch
+  self.sent=[];mail=patch.object(server,'send_email',side_effect=lambda to,subject,text:self.sent.append((to,subject,text)) or True);mail.start();self.addCleanup(mail.stop)
+ def link_token(self,kind):
+  return re.search(r'/'+kind+r'#([\w-]+)',self.sent[-1][2]).group(1)
+ def test_email_required_and_confirmed(self):
+  with tempfile.TemporaryDirectory() as tmp:
+   server.DB=Path(tmp)/'test.sqlite3';server.initialize()
+   reg=lambda **kw:Response('POST','/api/register',{'name':'Lindsay','username':'lindsay','password':'demo-pass-123',**kw})
+   self.assertEqual(reg(email='').status,400)
+   self.assertEqual(reg(email='not-an-email').status,400)
+   r=reg(email=' Lindsay@Example.com ');self.assertEqual(r.status,200)
+   self.assertEqual(self.sent[-1][0],'lindsay@example.com');self.assertIn('/verify#',self.sent[-1][2])
+   self.assertEqual(Response('POST','/api/register',{'name':'Other','username':'other','password':'demo-pass-123','email':'LINDSAY@example.com'}).status,409)
+   cookie=r.headers['Set-Cookie'].split(';')[0]
+   self.assertEqual(Response('GET','/api/state',cookie=cookie).data['account'],{'email':'lindsay@example.com','email_verified':False,'google':False,'has_password':True})
+   token=self.link_token('verify')
+   self.assertEqual(Response('POST','/api/verify-email',{'token':token}).status,200)
+   self.assertEqual(Response('POST','/api/verify-email',{'token':token}).status,400)  # works once
+   self.assertTrue(Response('GET','/api/state',cookie=cookie).data['account']['email_verified'])
+   self.assertEqual(Response('POST','/api/login',{'username':'Lindsay@example.com','password':'demo-pass-123'}).status,200)  # sign in by email
+   # Emails stay private: not in the public people list or the user object
+   other=Response('POST','/api/register',{'name':'Tobias','username':'tobias','password':'demo-pass-123'}).headers['Set-Cookie'].split(';')[0]
+   self.assertNotIn('example.com',json.dumps(Response('GET','/api/people',cookie=other).data))
+   self.assertNotIn('email',Response('GET','/api/state',cookie=other).data['user'])
  def test_sign_up_needs_13_and_terms(self):
   from unittest.mock import patch
   with tempfile.TemporaryDirectory() as tmp:
@@ -25,6 +51,11 @@ class Flow(unittest.TestCase):
    with server.db() as c:self.assertEqual(c.execute('SELECT COUNT(*) FROM users').fetchone()[0],0)
    self.assertEqual(Response('POST','/api/register',{**base,'agree':True}).status,200)
    with server.db() as c:self.assertIsNotNone(c.execute("SELECT terms_accepted FROM users WHERE username='lucille'").fetchone()[0])
+   # A brand-new Google account needs the same agreement; an existing one signs in without it
+   with patch.object(server,'google_identity',return_value={'sub':'g-7','email':'kitty@example.com','name':'Kitty Sanchez'}):
+    r=Response('POST','/api/google',{'credential':'x','agree':False});self.assertEqual(r.status,400);self.assertTrue(r.data['needs_agree'])
+    self.assertEqual(Response('POST','/api/google',{'credential':'x','agree':True}).status,200)
+    self.assertEqual(Response('POST','/api/google',{'credential':'x','agree':False}).status,200)
    for page in ('/terms','/privacy'):
     with patch.dict('os.environ',{'SOUVENUE_GATE':'1'}):r=Response('GET',page)
     self.assertEqual(r.status,200)
@@ -62,10 +93,101 @@ class Flow(unittest.TestCase):
     self.assertEqual(c.execute('SELECT COUNT(*) FROM friendships').fetchone()[0]+c.execute('SELECT COUNT(*) FROM blocks').fetchone()[0]+c.execute('SELECT COUNT(*) FROM reports').fetchone()[0],0)
     self.assertIsNone(c.execute("SELECT creator FROM communities WHERE id='c1'").fetchone()[0])   # the community stays
    self.assertIsNotNone(Response('GET','/api/state',cookie=other).data['user'])
-   # The team account survives while the gate is on
-   g=reg('Admin')
-   with patch.dict('os.environ',{'SOUVENUE_GATE':'1'}):self.assertEqual(Response('POST','/api/account-delete',{'password':'demo-pass-123'},cookie=g).status,403)
-   self.assertEqual(Response('POST','/api/account-delete',{'password':'demo-pass-123'},cookie=g).status,200)
+   # Google-only accounts confirm with their username; the team account survives while the gate is on
+   with patch.object(server,'google_identity',return_value={'sub':'g-8','email':'admin@example.com','name':'Admin'}):g=Response('POST','/api/google',{'credential':'x'}).headers['Set-Cookie'].split(';')[0]
+   self.assertEqual(Response('POST','/api/account-delete',{'confirm':'nope'},cookie=g).status,400)
+   with patch.dict('os.environ',{'SOUVENUE_GATE':'1'}):self.assertEqual(Response('POST','/api/account-delete',{'confirm':'@Admin'},cookie=g).status,403)
+   self.assertEqual(Response('POST','/api/account-delete',{'confirm':'@Admin'},cookie=g).status,200)
+ def test_password_reset(self):
+  import time
+  with tempfile.TemporaryDirectory() as tmp:
+   server.DB=Path(tmp)/'test.sqlite3';server.initialize()
+   old=Response('POST','/api/register',{'name':'Buster','username':'buster','password':'old-pass-123','email':'buster@example.com'}).headers['Set-Cookie'].split(';')[0]
+   self.sent.clear()
+   self.assertEqual(Response('POST','/api/forgot-password',{'email':'nobody@example.com'}).status,200)  # same answer, nothing sent
+   self.assertEqual(self.sent,[])
+   self.assertEqual(Response('POST','/api/forgot-password',{'email':'Buster@Example.com'}).status,200)
+   self.assertEqual(self.sent[-1][0],'buster@example.com');token=self.link_token('reset')
+   self.assertTrue(self.sent[-1][2].count('http://')==1)
+   self.assertEqual(Response('POST','/api/reset-password',{'token':token,'password':'short'}).status,400)
+   self.assertEqual(Response('POST','/api/reset-password',{'token':'made-up-token','password':'new-pass-123'}).status,400)
+   r=Response('POST','/api/reset-password',{'token':token,'password':'new-pass-123'});self.assertEqual(r.status,200)
+   self.assertIn('session=',r.headers['Set-Cookie'])
+   self.assertIsNone(Response('GET','/api/state',cookie=old).data['user'])  # other sessions signed out
+   self.assertEqual(Response('POST','/api/reset-password',{'token':token,'password':'again-pass-123'}).status,400)  # works once
+   self.assertEqual(Response('POST','/api/login',{'username':'buster','password':'old-pass-123'}).status,401)
+   self.assertEqual(Response('POST','/api/login',{'username':'buster','password':'new-pass-123'}).status,200)
+   with server.db() as c:self.assertEqual(c.execute("SELECT email_verified FROM users WHERE username='buster'").fetchone()[0],1)  # the link proved the inbox
+   with server.db() as c:self.assertFalse(c.execute('SELECT 1 FROM email_tokens WHERE hash=?',(token,)).fetchone())  # only hashes stored
+   # Expired links don't work
+   Response('POST','/api/forgot-password',{'email':'buster@example.com'});token=self.link_token('reset')
+   with server.db() as c:c.execute('UPDATE email_tokens SET expires=? WHERE hash=?',(time.time()-1,server.token_hash(token)))
+   self.assertEqual(Response('POST','/api/reset-password',{'token':token,'password':'new-pass-456'}).status,400)
+   # At most 3 reset emails an hour per account
+   self.sent.clear()
+   for _ in range(5):Response('POST','/api/forgot-password',{'email':'buster@example.com'})
+   self.assertEqual(len(self.sent),1)  # 2 were already sent this hour
+ def test_reset_link_after_email_change(self):
+  with tempfile.TemporaryDirectory() as tmp:
+   server.DB=Path(tmp)/'test.sqlite3';server.initialize()
+   cookie=Response('POST','/api/register',{'name':'Lucille','username':'lucille','password':'demo-pass-123','email':'lucille@example.com'}).headers['Set-Cookie'].split(';')[0]
+   Response('POST','/api/forgot-password',{'email':'lucille@example.com'});token=self.link_token('reset')
+   self.assertEqual(Response('POST','/api/account-email',{'email':'new@example.com','password':'wrong-pass'},cookie=cookie).status,401)
+   r=Response('POST','/api/account-email',{'email':'new@example.com','password':'demo-pass-123'},cookie=cookie);self.assertEqual(r.status,200)
+   self.assertEqual(r.data,{'email':'new@example.com','email_verified':False});self.assertEqual(self.sent[-1][0],'new@example.com')
+   self.assertEqual(Response('POST','/api/reset-password',{'token':token,'password':'new-pass-123'}).status,400)  # sent to the old address
+   Response('POST','/api/register',{'name':'Kitty','username':'kitty','password':'demo-pass-123','email':'kitty@example.com'})
+   self.assertEqual(Response('POST','/api/account-email',{'email':'kitty@example.com','password':'demo-pass-123'},cookie=cookie).status,409)
+ def test_reset_link_uses_site_url_not_host(self):
+  from unittest.mock import patch
+  with tempfile.TemporaryDirectory() as tmp:
+   server.DB=Path(tmp)/'test.sqlite3';server.initialize()
+   Response('POST','/api/register',{'name':'Maeby','username':'maeby','password':'demo-pass-123','email':'maeby@example.com'})
+   with patch.dict('os.environ',{'VERCEL':'1','DATABASE_URL':''}),patch.object(server,'db',server.db),patch.object(server,'hosted',lambda:True):
+    self.assertEqual(server.site_url('evil.example'),'https://souvenue.com')
+ def test_google_sign_in(self):
+  from unittest.mock import patch
+  with tempfile.TemporaryDirectory() as tmp:
+   server.DB=Path(tmp)/'test.sqlite3';server.initialize()
+   ident=lambda sub,email,name='George Bluth':patch.object(server,'google_identity',return_value={'sub':sub,'email':email,'name':name})
+   with patch.object(server,'google_identity',return_value=None):self.assertIn(Response('POST','/api/google',{'credential':'bad'}).status,(400,503))
+   with ident('g-1','george@example.com'):r=Response('POST','/api/google',{'credential':'x'})
+   self.assertEqual(r.status,200);cookie=r.headers['Set-Cookie'].split(';')[0]
+   state=Response('GET','/api/state',cookie=cookie).data
+   self.assertEqual((state['user']['name'],state['user']['username']),('George Bluth','george'))
+   self.assertEqual(state['account'],{'email':'george@example.com','email_verified':True,'google':True,'has_password':False})
+   self.assertEqual(Response('POST','/api/login',{'username':'george','password':''}).status,401)  # no password set
+   with ident('g-1','george@example.com'):self.assertEqual(Response('POST','/api/google',{'credential':'x'}).status,200)
+   with server.db() as c:self.assertEqual(c.execute('SELECT COUNT(*) FROM users').fetchone()[0],1)  # same account again
+   # A Google-only account can set a password with a reset link
+   Response('POST','/api/forgot-password',{'email':'george@example.com'})
+   self.assertEqual(Response('POST','/api/reset-password',{'token':self.link_token('reset'),'password':'new-pass-123'}).status,200)
+   self.assertEqual(Response('POST','/api/login',{'username':'george','password':'new-pass-123'}).status,200)
+   # Confirmed email account: Google links to it
+   Response('POST','/api/register',{'name':'Oscar','username':'oscar','password':'demo-pass-123','email':'oscar@example.com'})
+   Response('POST','/api/verify-email',{'token':self.link_token('verify')})
+   with ident('g-2','oscar@example.com'):self.assertEqual(Response('GET','/api/state',cookie=Response('POST','/api/google',{'credential':'x'}).headers['Set-Cookie'].split(';')[0]).data['user']['username'],'oscar')
+   # Unconfirmed claim on an address: Google's owner gets a fresh account, the claim is dropped
+   Response('POST','/api/register',{'name':'Squatter','username':'squatter','password':'demo-pass-123','email':'ann@example.com'})
+   with ident('g-3','ann@example.com','Ann Veal'):r=Response('POST','/api/google',{'credential':'x'})
+   self.assertEqual(Response('GET','/api/state',cookie=r.headers['Set-Cookie'].split(';')[0]).data['user']['username'],'ann')
+   with server.db() as c:self.assertIsNone(c.execute("SELECT email FROM users WHERE username='squatter'").fetchone()[0])
+   # Signed in: connect Google to this account
+   me=Response('POST','/api/register',{'name':'Gob','username':'gob','password':'demo-pass-123','email':'gob@example.com'}).headers['Set-Cookie'].split(';')[0]
+   with ident('g-1','george@example.com'):self.assertEqual(Response('POST','/api/google',{'credential':'x'},cookie=me).status,409)  # someone else's
+   with ident('g-4','gob@example.com'):self.assertEqual(Response('POST','/api/google',{'credential':'x'},cookie=me).data,{'ok':True,'connected':True})
+   self.assertEqual(Response('GET','/api/state',cookie=me).data['account'],{'email':'gob@example.com','email_verified':True,'google':True,'has_password':True})
+ def test_reset_pages_open_behind_gate(self):
+  from unittest.mock import patch
+  with tempfile.TemporaryDirectory() as tmp:
+   server.DB=Path(tmp)/'test.sqlite3';server.initialize()
+   with patch.dict('os.environ',{'SOUVENUE_GATE':'1'}):
+    for page in ('/reset','/verify'):
+     r=Response('GET',page);self.assertEqual(r.status,200);self.assertIn(b'<form',r.data)
+    self.assertEqual(Response('POST','/api/forgot-password',{'email':'a@example.com'}).status,200)
+    with patch.object(server,'google_identity',return_value={'sub':'g-9','email':'new@example.com','name':'New Person'}):
+     self.assertEqual(Response('POST','/api/google',{'credential':'x'}).status,403)  # no new accounts before launch
+    with server.db() as c:self.assertEqual(c.execute('SELECT COUNT(*) FROM users').fetchone()[0],0)
  def test_gps_checkin(self):
   from unittest.mock import patch
   from datetime import datetime,timedelta

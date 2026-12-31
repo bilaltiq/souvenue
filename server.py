@@ -267,7 +267,7 @@ def remove_requested_accounts(c):
   marker='remove-account-'+uid
   if c.execute('SELECT 1 FROM maintenance WHERE name=?',(marker,)).fetchone():continue
   if c.execute('SELECT 1 FROM users WHERE id=? AND name=?',(uid,name)).fetchone():
-   for table in ('sessions','attendance','concert_logs','feed_posts','posts','thread_replies','threads','community_messages','community_members'):
+   for table in ('sessions','email_tokens','attendance','concert_logs','feed_posts','posts','thread_replies','threads','community_messages','community_members'):
     c.execute(f'DELETE FROM {table} WHERE user=?',(uid,))
    c.execute('DELETE FROM friendships WHERE low=? OR high=?',(uid,uid))
    c.execute('DELETE FROM users WHERE id=?',(uid,))
@@ -280,7 +280,7 @@ def delete_account(c,uid):
  for m in c.execute('SELECT store,key FROM media WHERE owner=?',(uid,)).fetchall():media_delete(m['store'],m['key'])
  c.execute('DELETE FROM media WHERE owner=?',(uid,))
  c.execute('DELETE FROM thread_replies WHERE thread IN (SELECT id FROM threads WHERE user=?)',(uid,))
- for table in ('sessions','attendance','concert_logs','feed_posts','posts','thread_replies','threads','community_messages','community_members'):
+ for table in ('sessions','email_tokens','attendance','concert_logs','feed_posts','posts','thread_replies','threads','community_messages','community_members'):
   c.execute(f'DELETE FROM {table} WHERE user=?',(uid,))
  c.execute('DELETE FROM friendships WHERE low=? OR high=?',(uid,uid))
  c.execute('DELETE FROM blocks WHERE blocker=? OR blocked=?',(uid,uid))
@@ -290,18 +290,103 @@ def delete_account(c,uid):
 USERNAME_RE=re.compile(r'[a-z0-9._]{3,20}')
 EMAIL_RE=re.compile(r'[^@\s]{1,64}@[^@\s.]+(\.[^@\s.]+)+')
 def clean_username(value):return str(value or '').strip().lstrip('@').lower()
+def clean_email(value):
+ email=str(value or '').strip().lower()
+ return email if len(email)<=254 and EMAIL_RE.fullmatch(email) else ''
+# ---- Email: account addresses, reset and confirmation links ---------------------
+# Only a hash of each link's token is stored. Reset links last an hour and work once; confirmation
+# links last a day. Locally (no RESEND_API_KEY) emails are printed to the terminal instead of sent.
+EMAIL_TOKEN_SECONDS={'reset':3600,'verify':86400}
+EMAIL_REQUESTS_PER_HOUR=3
+def add_email_accounts(c):
+ cols=[r[1] for r in c.execute('PRAGMA table_info(users)')]
+ if 'email' not in cols:c.execute('ALTER TABLE users ADD COLUMN email TEXT')
+ if 'email_verified' not in cols:c.execute('ALTER TABLE users ADD COLUMN email_verified INTEGER NOT NULL DEFAULT 0')
+ if 'google_sub' not in cols:c.execute('ALTER TABLE users ADD COLUMN google_sub TEXT')
+ if 'terms_accepted' not in cols:c.execute('ALTER TABLE users ADD COLUMN terms_accepted REAL')   # when they confirmed 13+ and agreed to the Terms
+ c.execute('CREATE UNIQUE INDEX IF NOT EXISTS users_email ON users(email)')
+ c.execute('CREATE UNIQUE INDEX IF NOT EXISTS users_google_sub ON users(google_sub)')
+ c.execute('CREATE TABLE IF NOT EXISTS email_tokens(hash TEXT PRIMARY KEY,user TEXT,kind TEXT,email TEXT,created REAL,expires REAL,used REAL)')
+def token_hash(token):return hashlib.sha256(str(token).encode()).hexdigest()
+def site_url(host=''):
+ """Links in emails point here. Never built from the Host header when hosted: a forged Host would
+ send someone's reset link to another site."""
+ configured=os.environ.get('SITE_URL','').strip().rstrip('/')
+ if configured:return configured
+ return 'https://souvenue.com' if hosted() else 'http://'+(host or '127.0.0.1:4173')
+def send_email(to,subject,text):
+ key=os.environ.get('RESEND_API_KEY','').strip()
+ if not key:
+  if hosted():print('Email not sent: RESEND_API_KEY is not set.',flush=True);return False
+  print(f'\n--- Email to {to} ---\nSubject: {subject}\n\n{text}\n--- end of email ---\n',flush=True);return True
+ body=json.dumps({'from':os.environ.get('EMAIL_FROM','Souvenue <hello@souvenue.com>'),'to':[to],'subject':subject,'text':text}).encode()
+ req=urllib.request.Request('https://api.resend.com/emails',data=body,method='POST',headers={'Authorization':'Bearer '+key,'Content-Type':'application/json','User-Agent':'souvenue/1.0'})
+ try:
+  with urllib.request.urlopen(req,timeout=10) as r:return 200<=r.status<300
+ except (urllib.error.URLError,TimeoutError,OSError) as err:
+  print('Email not sent:',err,flush=True);return False
+def email_link(c,uid,email,kind,host=''):
+ """Make a reset or confirmation link and email it. Quietly does nothing past the hourly limit."""
+ now=time.time()
+ if c.execute('SELECT COUNT(*) FROM email_tokens WHERE user=? AND kind=? AND created>?',(uid,kind,now-3600)).fetchone()[0]>=EMAIL_REQUESTS_PER_HOUR:return False
+ c.execute('DELETE FROM email_tokens WHERE expires<?',(now-86400,))
+ token=secrets.token_urlsafe(32)
+ c.execute('INSERT INTO email_tokens(hash,user,kind,email,created,expires,used) VALUES(?,?,?,?,?,?,NULL)',(token_hash(token),uid,kind,email,now,now+EMAIL_TOKEN_SECONDS[kind]))
+ link=f"{site_url(host)}/{'reset' if kind=='reset' else 'verify'}#{token}"
+ if kind=='reset':
+  subject='Reset your Souvenue password'
+  text=f'Someone asked to reset the password for your Souvenue account.\n\nChoose a new password here (the link works once, for the next hour):\n{link}\n\nIf it wasn’t you, ignore this email. Your password stays the same.'
+ else:
+  subject='Confirm your email for Souvenue'
+  text=f'Confirm this is your email address so you can reset your password if you ever forget it:\n{link}\n\nThe link works for 24 hours. If you didn’t make a Souvenue account, ignore this email.'
+ send_email(email,subject,text);return True
+def use_email_token(c,token,kind):
+ """The account a valid, unused link belongs to, marking the link used. None if it can't be used."""
+ row=c.execute('SELECT * FROM email_tokens WHERE hash=? AND kind=?',(token_hash(token),kind)).fetchone()
+ if not row or row['used'] or row['expires']<time.time():return None
+ user=c.execute('SELECT * FROM users WHERE id=? AND banned=0',(row['user'],)).fetchone()
+ if not user or user['email']!=row['email']:return None   # the address changed since the link was sent
+ c.execute('UPDATE email_tokens SET used=? WHERE hash=?',(time.time(),row['hash']))
+ c.execute('UPDATE users SET email_verified=1 WHERE id=?',(user['id'],))   # opening the link proves the inbox is theirs
+ return user
+# ---- Google sign-in -------------------------------------------------------------
+# The browser gets an ID token from Google Identity Services; Google's tokeninfo endpoint checks
+# its signature and expiry, and we check it was issued for our client ID.
+def google_client_id():return os.environ.get('GOOGLE_CLIENT_ID','').strip()
+def google_identity(credential):
+ client=google_client_id()
+ if not client or not isinstance(credential,str) or not 20<len(credential)<4096:return None
+ try:
+  with urllib.request.urlopen('https://oauth2.googleapis.com/tokeninfo?id_token='+quote(credential,safe=''),timeout=10) as r:claims=json.load(r)
+ except (urllib.error.URLError,TimeoutError,OSError,ValueError):return None
+ if claims.get('aud')!=client or claims.get('iss') not in ('accounts.google.com','https://accounts.google.com'):return None
+ if str(claims.get('email_verified')).lower()!='true' or not claims.get('sub'):return None
+ try:
+  if float(claims.get('exp',0))<time.time():return None
+ except ValueError:return None
+ return {'sub':str(claims['sub']),'email':clean_email(claims.get('email')),'name':str(claims.get('name') or claims.get('given_name') or '').strip()}
+def account_details(c,uid):
+ """Sign-in details only the account owner sees (never on profiles or in search)."""
+ r=c.execute('SELECT email,email_verified,google_sub,password FROM users WHERE id=?',(uid,)).fetchone()
+ return {'email':r['email'] or '','email_verified':bool(r['email_verified']),'google':bool(r['google_sub']),'has_password':bool(r['password'])}
+def unique_username(c,seed):
+ base=re.sub(r'[^a-z0-9._]','',unicodedata.normalize('NFKD',str(seed or '')).encode('ascii','ignore').decode().lower())[:16].strip('.') or 'member'
+ if len(base)<3:base=(base+'_fan')[:16]
+ handle,n=base,1
+ while c.execute('SELECT 1 FROM users WHERE username=?',(handle,)).fetchone():n+=1;handle=f'{base}{n}'
+ return handle
 # ---- Launch gate --------------------------------------------------------------
 # Until launch, everyone but the accounts in GATE_USERNAMES (default: admin) is sent to /launch,
 # the waitlist page from the pitch deck QR code. On by default when hosted, off locally;
 # SOUVENUE_GATE=1 turns it on locally, SOUVENUE_GATE=0 opens the site.
-GATE_OPEN_POSTS=('/api/waitlist','/api/login','/api/logout')
+GATE_OPEN_POSTS=('/api/waitlist','/api/login','/api/logout','/api/forgot-password','/api/reset-password','/api/verify-email','/api/google')
 GATE_STATIC=('.js','.mjs','.css','.png','.svg','.jpg','.jpeg','.webp','.ico','.woff2')
 def gate_on():
  flag=os.environ.get('SOUVENUE_GATE','').strip()
  return flag=='1' if flag else hosted()
 def gate_usernames():return {clean_username(x) for x in os.environ.get('GATE_USERNAMES','admin').split(',') if x.strip()}
 def gate_admits(u):return bool(u and clean_username(u.get('username')) in gate_usernames())
-GATE_OPEN_PAGES=('/launch','/privacy','/terms')   # readable by everyone while the gate is on
+GATE_OPEN_PAGES=('/launch','/privacy','/terms','/reset','/verify')   # readable by everyone while the gate is on
 def gate_covers_get(path):return path not in GATE_OPEN_PAGES and (path.startswith('/api/') or Path(path).suffix.lower() not in GATE_STATIC)
 def add_usernames(c):
  """Give every account a unique @username, and let display names repeat."""
@@ -335,6 +420,8 @@ def initialize():
   if 'visibility' not in [r[1] for r in c.execute('PRAGMA table_info(users)')]:c.execute("ALTER TABLE users ADD COLUMN visibility TEXT NOT NULL DEFAULT 'public'")
   if 'leaderboard_opt_in' not in [r[1] for r in c.execute('PRAGMA table_info(users)')]:c.execute("ALTER TABLE users ADD COLUMN leaderboard_opt_in INTEGER NOT NULL DEFAULT 0")
   add_usernames(c)
+  add_email_accounts(c)
+  c.execute('DELETE FROM email_tokens WHERE expires<?',(time.time()-86400,))
   c.execute("CREATE TABLE IF NOT EXISTS concert_logs(id TEXT PRIMARY KEY,user TEXT,identity TEXT,event_id TEXT,artist TEXT,venue TEXT,city TEXT,date TEXT,created REAL,artists_seen TEXT DEFAULT 'null',UNIQUE(user,identity))")
   if 'artists_seen' not in [r[1] for r in c.execute('PRAGMA table_info(concert_logs)')]:c.execute("ALTER TABLE concert_logs ADD COLUMN artists_seen TEXT DEFAULT 'null'")
   if 'rating' not in [r[1] for r in c.execute('PRAGMA table_info(concert_logs)')]:c.execute("ALTER TABLE concert_logs ADD COLUMN rating REAL")
@@ -405,7 +492,6 @@ def add_moderation(c):
  if 'is_admin' not in user_cols:c.execute('ALTER TABLE users ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0')
  if 'banned' not in user_cols:c.execute('ALTER TABLE users ADD COLUMN banned INTEGER NOT NULL DEFAULT 0')
  if 'created' not in user_cols:c.execute('ALTER TABLE users ADD COLUMN created REAL')   # NULL for accounts made before this existed
- if 'terms_accepted' not in user_cols:c.execute('ALTER TABLE users ADD COLUMN terms_accepted REAL')   # when they confirmed 13+ and agreed to the Terms
  # ADMIN_USERNAMES (comma-separated @usernames) promotes accounts to admin; it never demotes anyone.
  for handle in [clean_username(x) for x in os.environ.get('ADMIN_USERNAMES','').split(',') if x.strip()]:
   c.execute('UPDATE users SET is_admin=1 WHERE username=?',(handle,))
@@ -977,7 +1063,7 @@ class Handler(BaseHTTPRequestHandler):
      if mime not in ('image/jpeg','image/png','image/webp'):return self.reply(404,{'error':'Photo unavailable.'})
      self.send_response(200);self.send_header('Content-Type',mime);self.send_header('Cache-Control',PHOTO_CACHE);self.send_header('X-Content-Type-Options','nosniff');self.send_header('Content-Length',str(len(content)));self.end_headers();self.wfile.write(content);return
     if p=='/api/past-events':return self.reply(200,historical_catalog())
-    if p=='/api/state':return self.reply(200,{'demo_checkins_enabled':demo_checkins_enabled(),'hosted':hosted(),'media_uploads':bool(media_store()),'max_video_bytes':MAX_MEDIA_VIDEO_BYTES,'max_video_seconds':MAX_VIDEO_SECONDS,'max_videos_per_post':MAX_VIDEOS_PER_POST,'max_photo_bytes':MAX_MEDIA_PHOTO_BYTES if media_store() else MAX_PHOTO_BYTES,'max_post_photo_bytes':10*MAX_MEDIA_PHOTO_BYTES if media_store() else MAX_POST_PHOTO_BYTES,'backdrops':backdrops(),'concert_history':concert_history(c,u['id']) if u else [],'artists_seen_count':logged_artist_count(concert_history(c,u['id'])) if u else 0,'user':u,'today':datetime.now(ZoneInfo('America/New_York')).date().isoformat(),'events':event_records(c),'artists':artist_records(c),'points':c.execute('SELECT COUNT(*) FROM attendance WHERE user=?',(u['id'],)).fetchone()[0]*ATTENDANCE_POINTS if u else 0,'points_per_checkin':ATTENDANCE_POINTS,'attendance':rows(c,'SELECT event,created,method,100 AS points FROM attendance WHERE user=? ORDER BY created DESC',(u['id'],)) if u else []})
+    if p=='/api/state':return self.reply(200,{'demo_checkins_enabled':demo_checkins_enabled(),'hosted':hosted(),'media_uploads':bool(media_store()),'max_video_bytes':MAX_MEDIA_VIDEO_BYTES,'max_video_seconds':MAX_VIDEO_SECONDS,'max_videos_per_post':MAX_VIDEOS_PER_POST,'max_photo_bytes':MAX_MEDIA_PHOTO_BYTES if media_store() else MAX_PHOTO_BYTES,'max_post_photo_bytes':10*MAX_MEDIA_PHOTO_BYTES if media_store() else MAX_POST_PHOTO_BYTES,'backdrops':backdrops(),'concert_history':concert_history(c,u['id']) if u else [],'artists_seen_count':logged_artist_count(concert_history(c,u['id'])) if u else 0,'user':u,'account':account_details(c,u['id']) if u else None,'google_client_id':google_client_id(),'today':datetime.now(ZoneInfo('America/New_York')).date().isoformat(),'events':event_records(c),'artists':artist_records(c),'points':c.execute('SELECT COUNT(*) FROM attendance WHERE user=?',(u['id'],)).fetchone()[0]*ATTENDANCE_POINTS if u else 0,'points_per_checkin':ATTENDANCE_POINTS,'attendance':rows(c,'SELECT event,created,method,100 AS points FROM attendance WHERE user=? ORDER BY created DESC',(u['id'],)) if u else []})
     if p=='/api/leaderboards':
      options=parse_qs(urlparse(self.path).query);period=options.get('period',['all'])[0];scope=options.get('scope',['all'])[0]
      if period not in ('all','month') or scope not in ('all','friends'):return self.reply(400,{'error':'Choose a valid leaderboard filter.'})
@@ -1168,20 +1254,69 @@ class Handler(BaseHTTPRequestHandler):
      if not 2<=len(name)<=40:return self.reply(400,{'error':'Use a display name of 2–40 characters.'})
      if not USERNAME_RE.fullmatch(handle):return self.reply(400,{'error':'Usernames are 3–20 characters: letters, numbers, dots and underscores.'})
      if len(pw)<8:return self.reply(400,{'error':'Use a password of at least 8 characters.'})
+     email=clean_email(data.get('email'))
+     if not email:return self.reply(400,{'error':'Enter an email address like name@example.com. It’s how you reset your password.'})
      if data.get('agree') is not True:return self.reply(400,{'error':AGREE_ERROR})
      if c.execute('SELECT 1 FROM users WHERE username=?',(handle,)).fetchone():return self.reply(409,{'error':'That username is taken. Try another.'})
-     salt=secrets.token_hex(16);uid=secrets.token_hex(16);digest=password_digest(pw,salt);c.execute('INSERT INTO users(id,name,username,password,salt,created,terms_accepted) VALUES(?,?,?,?,?,?,?)',(uid,name,handle,digest,salt,time.time(),time.time()))
+     if c.execute('SELECT 1 FROM users WHERE email=?',(email,)).fetchone():return self.reply(409,{'error':'That email already has an account. Sign in, or reset your password.'})
+     salt=secrets.token_hex(16);uid=secrets.token_hex(16);digest=password_digest(pw,salt);c.execute('INSERT INTO users(id,name,username,password,salt,created,email,terms_accepted) VALUES(?,?,?,?,?,?,?,?)',(uid,name,handle,digest,salt,time.time(),email,time.time()))
+     email_link(c,uid,email,'verify',self.headers.get('Host',''))
     if p=='/api/login':
      typed=str(data.get('username',data.get('name',''))).strip();pw=str(data.get('password',''))
-     r=c.execute('SELECT * FROM users WHERE username=?',(clean_username(typed),)).fetchone()
+     r=c.execute('SELECT * FROM users WHERE email=?',(typed.lower(),)).fetchone() if '@' in typed.strip('@') else c.execute('SELECT * FROM users WHERE username=?',(clean_username(typed),)).fetchone()
      if not r:  # accounts from before usernames can still sign in with their display name
       same=c.execute('SELECT * FROM users WHERE lower(name)=lower(?) LIMIT 2',(typed,)).fetchall()
       r=same[0] if len(same)==1 else None
-     if not r or not password_matches(pw,r['password'],r['salt']):return self.reply(401,{'error':'Username or password is incorrect.'})
+     if not r or not r['password'] or not password_matches(pw,r['password'],r['salt']):return self.reply(401,{'error':'Username or password is incorrect.'})
      if r['banned']:return self.reply(403,{'error':'This account has been suspended for breaking the community guidelines.'})
      if gate_on() and not gate_admits({'username':r['username']}):return self.reply(403,{'error':'Souvenue isn’t open yet. Leave your email above and we’ll tell you when it launches.'})
      uid=r['id']
-    if p in ['/api/register','/api/login']:
+    if p=='/api/forgot-password':
+     # Same answer whether or not the address has an account, so the form can't be used to look people up.
+     email=clean_email(data.get('email'))
+     if not email:return self.reply(400,{'error':'Enter the email address on your account.'})
+     r=c.execute('SELECT id FROM users WHERE email=? AND banned=0',(email,)).fetchone()
+     if r:email_link(c,r['id'],email,'reset',self.headers.get('Host',''))
+     return self.reply(200,{'ok':True})
+    if p=='/api/reset-password':
+     pw=str(data.get('password',''))
+     if len(pw)<8:return self.reply(400,{'error':'Use a password of at least 8 characters.'})
+     r=use_email_token(c,data.get('token',''),'reset')
+     if not r:return self.reply(400,{'error':'This reset link has expired or was already used. Ask for a new one.'})
+     salt=secrets.token_hex(16);c.execute('UPDATE users SET password=?,salt=? WHERE id=?',(password_digest(pw,salt),salt,r['id']))
+     c.execute('DELETE FROM sessions WHERE user=?',(r['id'],))   # sign out everywhere else
+     if gate_on() and not gate_admits({'username':r['username']}):c.commit();return self.reply(200,{'ok':True,'signed_in':False})
+     uid=r['id']
+    if p=='/api/verify-email':
+     if not use_email_token(c,data.get('token',''),'verify'):return self.reply(400,{'error':'This link has expired or was already used. Send a new one from Settings.'})
+     return self.reply(200,{'ok':True})
+    if p=='/api/google':
+     g=google_identity(data.get('credential'))
+     if not g:return self.reply(400 if google_client_id() else 503,{'error':'Google sign-in didn’t work. Try again, or use your username and password.'})
+     r=c.execute('SELECT * FROM users WHERE google_sub=?',(g['sub'],)).fetchone()
+     if u:  # signed in already: connect Google to this account
+      if r and r['id']!=u['id']:return self.reply(409,{'error':'That Google account is connected to a different Souvenue account.'})
+      c.execute('UPDATE users SET google_sub=? WHERE id=?',(g['sub'],u['id']))
+      mine=c.execute('SELECT email,email_verified FROM users WHERE id=?',(u['id'],)).fetchone()
+      if not mine['email'] and g['email'] and not c.execute('SELECT 1 FROM users WHERE email=?',(g['email'],)).fetchone():c.execute('UPDATE users SET email=?,email_verified=1 WHERE id=?',(g['email'],u['id']))
+      elif mine['email']==g['email']:c.execute('UPDATE users SET email_verified=1 WHERE id=?',(u['id'],))
+      return self.reply(200,{'ok':True,'connected':True})
+     if not r and g['email']:
+      same=c.execute('SELECT * FROM users WHERE email=?',(g['email'],)).fetchone()
+      if same and same['email_verified']:  # their confirmed Souvenue account: link it
+       c.execute('UPDATE users SET google_sub=? WHERE id=?',(g['sub'],same['id']));r=c.execute('SELECT * FROM users WHERE id=?',(same['id'],)).fetchone()
+      elif same:  # an unconfirmed claim on this address; Google just proved who owns it
+       c.execute('UPDATE users SET email=NULL WHERE id=?',(same['id'],));c.execute("DELETE FROM email_tokens WHERE user=?",(same['id'],))
+     if r and r['banned']:return self.reply(403,{'error':'This account has been suspended for breaking the community guidelines.'})
+     if gate_on() and not (r and gate_admits({'username':r['username']})):return self.reply(403,{'error':'Souvenue isn’t open yet. Leave your email above and we’ll tell you when it launches.'})
+     if not r:
+      if not g['email']:return self.reply(400,{'error':'Google didn’t share an email address. Create an account with a username instead.'})
+      if data.get('agree') is not True:return self.reply(400,{'error':AGREE_ERROR,'needs_agree':True})
+      name=g['name'][:40] if len(g['name'])>=2 else g['email'].split('@')[0][:40]
+      if len(name)<2:name='Souvenue fan'
+      uid=secrets.token_hex(16);c.execute('INSERT INTO users(id,name,username,password,salt,created,email,email_verified,google_sub,terms_accepted) VALUES(?,?,?,?,?,?,?,1,?,?)',(uid,name,unique_username(c,g['email'].split('@')[0]),None,secrets.token_hex(16),time.time(),g['email'],g['sub'],time.time()))
+     else:uid=r['id']
+    if p in ['/api/register','/api/login','/api/reset-password','/api/google']:
      token=secrets.token_urlsafe(32);c.execute('INSERT INTO sessions VALUES(?,?,?)',(token,uid,time.time()+86400*7));c.commit();self.send_response(200);self.send_header('Set-Cookie',f'session={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=604800'+('; Secure' if hosted() else ''));self.send_header('Content-Type','application/json');self.end_headers();self.wfile.write(b'{}');return
     if p=='/api/logout':
      token=next((v.strip()[8:] for v in self.headers.get('Cookie','').split(';') if v.strip().startswith('session=')), '');c.execute('DELETE FROM sessions WHERE token=?',(token,));return self.reply(200,{})
@@ -1349,6 +1484,20 @@ class Handler(BaseHTTPRequestHandler):
      enabled=data.get('enabled')
      if not isinstance(enabled,bool):return self.reply(400,{'error':'Choose whether to appear on leaderboards.'})
      c.execute('UPDATE users SET leaderboard_opt_in=? WHERE id=?',(int(enabled),u['id']));return self.reply(200,{'enabled':enabled})
+    if p=='/api/account-email':
+     if not u:return self.reply(401,{'error':'Sign in to change your email.'})
+     email=clean_email(data.get('email'))
+     if not email:return self.reply(400,{'error':'Enter an email address like name@example.com.'})
+     me=c.execute('SELECT email,email_verified,password,salt FROM users WHERE id=?',(u['id'],)).fetchone()
+     if email==me['email']:
+      if me['email_verified']:return self.reply(200,{'email':email,'email_verified':True})
+      sent=email_link(c,u['id'],email,'verify',self.headers.get('Host',''))
+      return self.reply(429 if not sent else 200,{'error':'Too many emails sent. Try again in an hour.'} if not sent else {'email':email,'email_verified':False})
+     if me['password'] and not password_matches(str(data.get('password','')),me['password'],me['salt']):return self.reply(401,{'error':'Enter your current password to change your email.'})
+     if c.execute('SELECT 1 FROM users WHERE email=? AND id!=?',(email,u['id'])).fetchone():return self.reply(409,{'error':'That email is on another account.'})
+     c.execute('UPDATE users SET email=?,email_verified=0 WHERE id=?',(email,u['id']))
+     email_link(c,u['id'],email,'verify',self.headers.get('Host',''))
+     return self.reply(200,{'email':email,'email_verified':False})
     if p=='/api/account-delete':
      me=c.execute('SELECT username,password,salt FROM users WHERE id=?',(u['id'],)).fetchone()
      if me['password']:
